@@ -1,17 +1,12 @@
 mod common;
 
 use chrono::{DateTime, Duration, Utc};
-use common::{Harness, card, config};
+use common::{Harness, card, config, prompts};
 use fsrs_mcp::{
     config::Config,
     store::Store,
-    tools::{Card, DeckSummary, Outcome, Tools},
+    tools::{DeckSummary, Outcome, Tools},
 };
-use rmcp::Json;
-
-fn prompts(cards: &[Card]) -> Vec<&str> {
-    cards.iter().map(|c| c.prompt.as_str()).collect()
-}
 
 fn due(r: &fsrs_mcp::tools::ReviewResult) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(&r.due).unwrap().into()
@@ -231,10 +226,10 @@ async fn list_decks_counts_reviews_due_now() {
     h.review(r.created[1], false).await.unwrap();
     h.advance(Duration::minutes(5));
 
-    let Json(decks) = h.tools.list_decks().await.unwrap();
+    let decks = h.list_decks().await.unwrap();
 
     assert_eq!(
-        decks.decks,
+        decks,
         vec![
             DeckSummary {
                 deck: "kanji".into(),
