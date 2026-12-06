@@ -9,8 +9,8 @@ use fsrs_mcp::{
     config::Config,
     store::Store,
     tools::{
-        AddCardsParams, AddCardsResult, Card, GetDueParams, NewCard, ReviewParams, ReviewResult,
-        Tools,
+        AddCardsParams, AddCardsResult, Card, DeckSummary, DeleteCardParams, GetDueParams, NewCard,
+        ReviewParams, ReviewResult, Tools, UpdateCardParams,
     },
 };
 use rmcp::{Json, handler::server::wrapper::Parameters};
@@ -85,6 +85,20 @@ impl Harness {
             .await
             .map(|Json(r)| r)
     }
+
+    pub async fn update_card(&self, p: UpdateCardParams) -> Result<Card, String> {
+        self.tools.update_card(Parameters(p)).await.map(|Json(c)| c)
+    }
+
+    pub async fn delete_card(&self, card_id: i64) -> Result<String, String> {
+        self.tools
+            .delete_card(Parameters(DeleteCardParams { card_id }))
+            .await
+    }
+
+    pub async fn list_decks(&self) -> Result<Vec<DeckSummary>, String> {
+        self.tools.list_decks().await.map(|Json(r)| r.decks)
+    }
 }
 
 /// The defaults `Config::from_env` would give, with a test token.
@@ -102,7 +116,15 @@ pub fn config() -> Config {
 pub fn card(prompt: &str, answers: &[&str]) -> NewCard {
     NewCard {
         prompt: prompt.into(),
-        answers: answers.iter().map(|a| a.to_string()).collect(),
+        answers: strings(answers),
         tags: vec![],
     }
+}
+
+pub fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+pub fn prompts(cards: &[Card]) -> Vec<&str> {
+    cards.iter().map(|c| c.prompt.as_str()).collect()
 }

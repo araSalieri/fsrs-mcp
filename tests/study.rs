@@ -1,17 +1,12 @@
 mod common;
 
 use chrono::{DateTime, Duration, Utc};
-use common::{Harness, card, config};
+use common::{Harness, card, config, prompts};
 use fsrs_mcp::{
     config::Config,
     store::Store,
-    tools::{Card, DeckSummary, Tools},
+    tools::{DeckSummary, Outcome, Tools},
 };
-use rmcp::Json;
-
-fn prompts(cards: &[Card]) -> Vec<&str> {
-    cards.iter().map(|c| c.prompt.as_str()).collect()
-}
 
 fn due(r: &fsrs_mcp::tools::ReviewResult) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(&r.due).unwrap().into()
@@ -101,7 +96,7 @@ async fn a_pass_schedules_the_card_later_and_shows_the_answers() {
 
     let r = h.review(id, true).await.unwrap();
 
-    assert_eq!(r.result, "pass");
+    assert_eq!(r.result, Outcome::Pass);
     assert_eq!(r.answers, vec!["mountain", "mount"]);
     assert_eq!(due(&r), h.now() + Duration::minutes(10));
     assert_eq!(r.interval, "10 minutes");
@@ -171,7 +166,7 @@ async fn a_fail_brings_a_known_card_back_within_minutes() {
 
     let r = h.review(id, false).await.unwrap();
 
-    assert_eq!(r.result, "fail");
+    assert_eq!(r.result, Outcome::Fail);
     assert_eq!(r.answers, vec!["mountain", "mount"]);
     assert_eq!(r.interval, "5 minutes");
     assert!(h.get_due(None, None, None).await.unwrap().is_empty());
@@ -231,10 +226,10 @@ async fn list_decks_counts_reviews_due_now() {
     h.review(r.created[1], false).await.unwrap();
     h.advance(Duration::minutes(5));
 
-    let Json(decks) = h.tools.list_decks().await.unwrap();
+    let decks = h.list_decks().await.unwrap();
 
     assert_eq!(
-        decks.decks,
+        decks,
         vec![
             DeckSummary {
                 deck: "kanji".into(),

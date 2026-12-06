@@ -6,15 +6,15 @@ use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
 use crate::tools::{AddCardsResult, Card, DeckSummary, NewCard, UpdateCardParams};
 
-/// How many more new cards deck `c.deck` may introduce today: `:new_per_day` minus its cards
-/// first reviewed (before-state New) since `:day_start`. Negative once over the cap.
+/// The `state` column value of a never reviewed card, bound to `:new` in queries.
+const NEW: i64 = State::New as i64;
+
+/// How many more new cards deck `c.deck` may introduce today: `:new_per_day` minus its cards first reviewed (before-state New) since `:day_start`. Negative once over the cap.
 const LEFT_TODAY: &str =
     "(:new_per_day - (SELECT COUNT(*) FROM review_log l JOIN cards i ON i.id = l.card_id
-    WHERE i.deck = c.deck AND l.state = 0 AND l.reviewed_at >= :day_start))";
+    WHERE i.deck = c.deck AND l.state = :new AND l.reviewed_at >= :day_start))";
 
-/// Schema steps, applied in order. `user_version` holds how many have run.
-/// Timestamps are UTC unix seconds. FSRS columns default to rs-fsrs's
-/// `Card::default()`, and state 0 is `State::New`.
+/// Schema steps, applied in order. `user_version` holds how many have run. Timestamps are UTC unix seconds. FSRS columns default to rs-fsrs's `Card::default()`, and state 0 is `State::New`.
 const MIGRATIONS: &[&str] = &["
     CREATE TABLE cards (
         id INTEGER PRIMARY KEY,
@@ -76,8 +76,7 @@ impl Store {
         })
     }
 
-    /// Inserts already validated cards as New. A card whose prompt is already in the deck,
-    /// or repeats an earlier card in `cards`, is skipped.
+    /// Inserts already validated cards as New. A card whose prompt is already in the deck, or repeats an earlier card in `cards`, is skipped.
     pub fn add_cards(
         &self,
         deck: &str,
@@ -112,8 +111,7 @@ impl Store {
         Ok(result)
     }
 
-    /// Sets the given content fields of a card and leaves its schedule alone.
-    /// Returns None for an unknown id, and a constraint error when the prompt clashes in the deck.
+    /// Sets the given content fields of a card and leaves its schedule alone. Returns None for an unknown id, and a constraint error when the prompt clashes in the deck.
     pub fn update_card(&self, p: &UpdateCardParams) -> rusqlite::Result<Option<Card>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -126,29 +124,18 @@ impl Store {
                 p.answers.as_deref().map(json),
                 p.tags.as_deref().map(json)
             ],
-            |r| {
-                Ok(Card {
-                    id: r.get(0)?,
-                    deck: r.get(1)?,
-                    prompt: r.get(2)?,
-                    answers: from_json(&r.get::<_, String>(3)?),
-                    tags: from_json(&r.get::<_, String>(4)?),
-                })
-            },
+            card,
         )
         .optional()
     }
 
-    /// Deletes a card; its review log rows go with it (ON DELETE CASCADE).
-    /// Returns false for an unknown id.
+    /// Deletes a card; its review log rows go with it (ON DELETE CASCADE). Returns false for an unknown id.
     pub fn delete_card(&self, id: i64) -> rusqlite::Result<bool> {
         let conn = self.conn.lock().unwrap();
         Ok(conn.execute("DELETE FROM cards WHERE id = ?1", [id])? == 1)
     }
 
-    /// Cards to quiz now, optionally only in `deck` or with `tag`:
-    /// reviews due at or before `now`, oldest due first, then new cards in creation order,
-    /// at most `new_per_day` per deck counting those introduced since `day_start`.
+    /// Cards to quiz now, optionally only in `deck` or with `tag`: reviews due at or before `now`, oldest due first, then new cards in creation order, at most `new_per_day` per deck counting those introduced since `day_start`.
     pub fn due_cards(
         &self,
         deck: Option<&str>,
@@ -163,12 +150,12 @@ impl Store {
             "SELECT id, deck, prompt, answers, tags FROM (
                 SELECT *, ROW_NUMBER() OVER (PARTITION BY deck, state ORDER BY created_at, id) AS n
                 FROM cards
-                WHERE (state = 0 OR due <= :now)
+                WHERE (state = :new OR due <= :now)
                   AND (:deck IS NULL OR deck = :deck)
                   AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(tags) WHERE value = :tag))
              ) AS c
-             WHERE state != 0 OR n <= {LEFT_TODAY}
-             ORDER BY state = 0, CASE state WHEN 0 THEN created_at ELSE due END, id
+             WHERE state != :new OR n <= {LEFT_TODAY}
+             ORDER BY state = :new, CASE WHEN state = :new THEN created_at ELSE due END, id
              LIMIT :limit"
         ))?;
         let args = named_params! {
@@ -178,21 +165,12 @@ impl Store {
             ":now": now.timestamp(),
             ":day_start": day_start.timestamp(),
             ":new_per_day": new_per_day,
+            ":new": NEW,
         };
-        stmt.query_map(args, |r| {
-            Ok(Card {
-                id: r.get(0)?,
-                deck: r.get(1)?,
-                prompt: r.get(2)?,
-                answers: from_json(&r.get::<_, String>(3)?),
-                tags: from_json(&r.get::<_, String>(4)?),
-            })
-        })?
-        .collect()
+        stmt.query_map(args, card)?.collect()
     }
 
-    /// Schedules card `id` with `rating` and logs the review, in one transaction.
-    /// Returns the rescheduled card and its accepted answers, or None if there is no such card.
+    /// Schedules card `id` with `rating` and logs the review, in one transaction. Returns the rescheduled card and its accepted answers, or None if there is no such card.
     pub fn review(
         &self,
         id: i64,
@@ -259,14 +237,15 @@ impl Store {
     ) -> rusqlite::Result<Vec<DeckSummary>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(&format!(
-            "SELECT deck, COUNT(*), SUM(state = 0), SUM(state != 0 AND due <= :now),
-                MIN(SUM(state = 0), MAX(0, {LEFT_TODAY}))
+            "SELECT deck, COUNT(*), SUM(state = :new), SUM(state != :new AND due <= :now),
+                MIN(SUM(state = :new), MAX(0, {LEFT_TODAY}))
              FROM cards AS c GROUP BY deck ORDER BY deck"
         ))?;
         let args = named_params! {
             ":now": now.timestamp(),
             ":day_start": day_start.timestamp(),
             ":new_per_day": new_per_day,
+            ":new": NEW,
         };
         stmt.query_map(args, |r| {
             Ok(DeckSummary {
@@ -285,6 +264,17 @@ fn json(v: &[String]) -> String {
     serde_json::to_string(v).unwrap()
 }
 
+/// Reads the first five columns as `id, deck, prompt, answers, tags`.
+fn card(r: &Row) -> rusqlite::Result<Card> {
+    Ok(Card {
+        id: r.get(0)?,
+        deck: r.get(1)?,
+        prompt: r.get(2)?,
+        answers: from_json(&r.get::<_, String>(3)?),
+        tags: from_json(&r.get::<_, String>(4)?),
+    })
+}
+
 /// Reads the first nine columns, in `cards` order from `due`, as an rs-fsrs card.
 fn fsrs_card(r: &Row) -> rusqlite::Result<FsrsCard> {
     let time = |i| r.get(i).map(|t| DateTime::from_timestamp(t, 0).unwrap());
@@ -297,7 +287,7 @@ fn fsrs_card(r: &Row) -> rusqlite::Result<FsrsCard> {
         reps: r.get(5)?,
         lapses: r.get(6)?,
         state: match r.get::<_, i64>(7)? {
-            0 => State::New,
+            NEW => State::New,
             1 => State::Learning,
             2 => State::Review,
             _ => State::Relearning,

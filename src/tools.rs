@@ -98,7 +98,7 @@ pub struct UpdateCardParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct CardId {
+pub struct DeleteCardParams {
     pub card_id: i64,
 }
 
@@ -135,10 +135,16 @@ pub struct ReviewParams {
     pub pass: bool,
 }
 
+#[derive(Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Pass,
+    Fail,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ReviewResult {
-    /// "pass" or "fail".
-    pub result: String,
+    pub result: Outcome,
     /// When the card is next due, UTC, RFC 3339.
     pub due: String,
     /// Time until the card is due, e.g. "10 minutes" or "4 days".
@@ -223,9 +229,9 @@ impl Tools {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("unknown card id {}", p.card_id))?;
         Ok(Json(ReviewResult {
-            result: if p.pass { "pass" } else { "fail" }.into(),
+            result: if p.pass { Outcome::Pass } else { Outcome::Fail },
             due: card.due.to_rfc3339_opts(SecondsFormat::Secs, true),
-            interval: human(card.due - now),
+            interval: interval_text(card.due - now),
             answers,
         }))
     }
@@ -265,7 +271,7 @@ A new prompt must not already be used by another card in the same deck.",
     )]
     pub async fn delete_card(
         &self,
-        Parameters(CardId { card_id }): Parameters<CardId>,
+        Parameters(DeleteCardParams { card_id }): Parameters<DeleteCardParams>,
     ) -> Result<String, String> {
         match self.store.delete_card(card_id) {
             Ok(true) => Ok(format!("deleted card {card_id}")),
@@ -322,7 +328,7 @@ fn clean_answers(answers: &mut [String]) -> Result<(), &'static str> {
 }
 
 /// A duration in the largest whole unit, e.g. "10 minutes", "1 day".
-fn human(d: TimeDelta) -> String {
+fn interval_text(d: TimeDelta) -> String {
     let (n, unit) = if d < TimeDelta::hours(1) {
         (d.num_minutes(), "minute")
     } else if d < TimeDelta::days(1) {

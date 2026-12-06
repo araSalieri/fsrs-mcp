@@ -40,6 +40,7 @@ async fn requests_without_the_right_bearer_token_get_401() {
         Some("Bearer s3cret-but-longer"),
         Some("s3cret"),
         Some("Basic s3cret"),
+        Some("Bearer"),
     ] {
         let (status, _) = post(&app, auth, TOOLS_LIST).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{auth:?}");
@@ -50,6 +51,8 @@ async fn requests_without_the_right_bearer_token_get_401() {
 async fn the_right_token_reaches_the_mcp_handler() {
     let app = fsrs_mcp::http::router(Harness::new().tools, "s3cret");
 
+    let (status, _) = post(&app, Some("bearer s3cret"), TOOLS_LIST).await;
+    assert_eq!(status, StatusCode::OK, "the scheme is case-insensitive");
     let (status, body) = post(&app, Some("Bearer s3cret"), TOOLS_LIST).await;
 
     assert_eq!(status, StatusCode::OK, "{body}");

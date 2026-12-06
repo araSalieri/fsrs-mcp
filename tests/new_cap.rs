@@ -2,13 +2,8 @@ mod common;
 
 use chrono::{Duration, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
-use common::{Harness, card, config};
-use fsrs_mcp::{config::Config, store::Store, tools::Card};
-use rmcp::Json;
-
-fn prompts(cards: &[Card]) -> Vec<&str> {
-    cards.iter().map(|c| c.prompt.as_str()).collect()
-}
+use common::{Harness, card, config, prompts};
+use fsrs_mcp::{config::Config, store::Store};
 
 /// Tools with a cap of 3 new cards per deck per day, in `tz`.
 fn harness(tz: Tz) -> Harness {
@@ -100,10 +95,9 @@ async fn list_decks_shows_new_cards_still_available_today() {
         h.review(*id, true).await.unwrap();
     }
 
-    let Json(r) = h.tools.list_decks().await.unwrap();
+    let decks = h.list_decks().await.unwrap();
 
-    let available: Vec<_> = r
-        .decks
+    let available: Vec<_> = decks
         .iter()
         .map(|d| (d.deck.as_str(), d.new_today))
         .collect();
@@ -130,6 +124,5 @@ async fn a_day_whose_midnight_is_skipped_by_dst_starts_at_the_first_hour_that_ex
     h.review(ids[2], true).await.unwrap();
     h.advance(at(16) - h.now());
 
-    let Json(r) = h.tools.list_decks().await.unwrap();
-    assert_eq!(r.decks[0].new_today, 1);
+    assert_eq!(h.list_decks().await.unwrap()[0].new_today, 1);
 }

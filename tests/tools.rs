@@ -2,12 +2,6 @@ mod common;
 
 use common::{Harness, card};
 use fsrs_mcp::{store::Store, tools::DeckSummary};
-use rmcp::Json;
-
-async fn decks(h: &Harness) -> Vec<DeckSummary> {
-    let Json(r) = h.tools.list_decks().await.unwrap();
-    r.decks
-}
 
 #[tokio::test]
 async fn added_cards_show_up_in_list_decks_as_new() {
@@ -33,7 +27,7 @@ async fn added_cards_show_up_in_list_decks_as_new() {
     assert_eq!(r.created.len(), 2);
     assert!(r.skipped.is_empty());
     assert_eq!(
-        decks(&h).await,
+        h.list_decks().await.unwrap(),
         vec![
             DeckSummary {
                 deck: "kanji".into(),
@@ -75,7 +69,7 @@ async fn duplicate_prompts_are_skipped_in_the_deck_and_within_one_call() {
     assert_eq!(r.created.len(), 1);
     assert_eq!(r.skipped, vec!["山", "川"]);
     assert_eq!(
-        decks(&h).await,
+        h.list_decks().await.unwrap(),
         vec![DeckSummary {
             deck: "kanji".into(),
             total: 2,
@@ -112,7 +106,7 @@ async fn an_empty_deck_name_rejects_the_call() {
         .unwrap_err();
 
     assert!(err.contains("deck"), "{err}");
-    assert!(decks(&h).await.is_empty());
+    assert!(h.list_decks().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -132,7 +126,7 @@ async fn an_invalid_card_rejects_the_whole_call_and_is_named() {
 
         assert!(err.contains("card 2"), "{err}");
         assert!(
-            decks(&h).await.is_empty(),
+            h.list_decks().await.unwrap().is_empty(),
             "nothing is added when a card is invalid"
         );
     }
@@ -156,7 +150,7 @@ async fn cards_survive_closing_and_reopening_the_database() {
     let h = Harness::with_store(Store::open(&path).unwrap());
 
     assert_eq!(
-        decks(&h).await,
+        h.list_decks().await.unwrap(),
         vec![DeckSummary {
             deck: "kanji".into(),
             total: 1,
