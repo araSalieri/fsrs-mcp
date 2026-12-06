@@ -1,5 +1,6 @@
 services:
   fsrs-mcp:
+    image: ghcr.io/arasalieri/fsrs-mcp:latest
     build: .
     env_file: .env
     ports:
