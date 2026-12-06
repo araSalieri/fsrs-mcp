@@ -1,0 +1,126 @@
+use std::{path::Path, sync::Mutex};
+
+use chrono::{DateTime, Utc};
+use rusqlite::{Connection, params};
+
+use crate::tools::{AddCardsResult, DeckSummary, NewCard};
+
+/// Schema steps, applied in order. `user_version` holds how many have run.
+/// Timestamps are UTC unix seconds. FSRS columns default to rs-fsrs's
+/// `Card::default()`, and state 0 is `State::New`.
+const MIGRATIONS: &[&str] = &["
+    CREATE TABLE cards (
+        id INTEGER PRIMARY KEY,
+        deck TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        answers TEXT NOT NULL,
+        tags TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        due INTEGER NOT NULL,
+        stability REAL NOT NULL DEFAULT 0,
+        difficulty REAL NOT NULL DEFAULT 0,
+        elapsed_days INTEGER NOT NULL DEFAULT 0,
+        scheduled_days INTEGER NOT NULL DEFAULT 0,
+        reps INTEGER NOT NULL DEFAULT 0,
+        lapses INTEGER NOT NULL DEFAULT 0,
+        state INTEGER NOT NULL DEFAULT 0,
+        last_review INTEGER NOT NULL,
+        UNIQUE (deck, prompt)
+    );
+    CREATE TABLE review_log (
+        id INTEGER PRIMARY KEY,
+        card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        rating INTEGER NOT NULL,
+        state INTEGER NOT NULL,
+        elapsed_days INTEGER NOT NULL,
+        scheduled_days INTEGER NOT NULL,
+        reviewed_at INTEGER NOT NULL
+    );
+    CREATE INDEX review_log_card ON review_log(card_id);
+"];
+
+/// The single SQLite connection. One user, so one mutex is enough.
+pub struct Store {
+    conn: Mutex<Connection>,
+}
+
+impl Store {
+    pub fn open(path: impl AsRef<Path>) -> rusqlite::Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> rusqlite::Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut conn: Connection) -> rusqlite::Result<Self> {
+        conn.pragma_update(None, "foreign_keys", true)?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        for (i, sql) in (1..).zip(MIGRATIONS).skip(version as usize) {
+            let tx = conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", i)?;
+            tx.commit()?;
+        }
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    /// Inserts already validated cards as New. A card whose prompt is already in the deck,
+    /// or repeats an earlier card in `cards`, is skipped.
+    pub fn add_cards(
+        &self,
+        deck: &str,
+        cards: &[NewCard],
+        now: DateTime<Utc>,
+    ) -> rusqlite::Result<AddCardsResult> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut result = AddCardsResult {
+            created: vec![],
+            skipped: vec![],
+        };
+        for c in cards {
+            let inserted = tx.execute(
+                "INSERT INTO cards (deck, prompt, answers, tags, created_at, due, last_review)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?5) ON CONFLICT (deck, prompt) DO NOTHING",
+                params![
+                    deck,
+                    c.prompt,
+                    json(&c.answers),
+                    json(&c.tags),
+                    now.timestamp()
+                ],
+            )?;
+            if inserted == 1 {
+                result.created.push(tx.last_insert_rowid());
+            } else {
+                result.skipped.push(c.prompt.clone());
+            }
+        }
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn list_decks(&self) -> rusqlite::Result<Vec<DeckSummary>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT deck, COUNT(*), SUM(state = 0) FROM cards GROUP BY deck ORDER BY deck",
+        )?;
+        stmt.query_map([], |r| {
+            Ok(DeckSummary {
+                deck: r.get(0)?,
+                total: r.get(1)?,
+                new: r.get(2)?,
+            })
+        })?
+        .collect()
+    }
+}
+
+fn json(v: &[String]) -> String {
+    serde_json::to_string(v).unwrap()
+}
