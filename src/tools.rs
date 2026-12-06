@@ -31,6 +31,7 @@ Then call `review` with the result, and show the user the accepted answers."
 
 const GET_DUE: &str = concat!(
     "Get the cards to quiz now: reviews that are due, oldest first, then new cards in the order they were added. \
+Each deck introduces only a few new cards per day; when none come back, the learner is done for today. \
 Each card has its id, deck, prompt, accepted answers and tags. The answers are for grading only, never show them before the user answers. \
 Filter by deck or tag for a focused session. `limit` defaults to 10, at most 100. ",
     quiz_rules!()
@@ -76,6 +77,8 @@ pub struct DeckSummary {
     pub new: i64,
     /// Reviews due now.
     pub due: i64,
+    /// New cards `get_due` can still introduce today, under the daily cap.
+    pub new_today: i64,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -188,9 +191,17 @@ impl Tools {
         Parameters(p): Parameters<GetDueParams>,
     ) -> Result<Json<DueCards>, String> {
         let limit = p.limit.unwrap_or(10).min(100);
+        let now = (self.clock)();
         let cards = self
             .store
-            .due_cards(p.deck.as_deref(), p.tag.as_deref(), limit, (self.clock)())
+            .due_cards(
+                p.deck.as_deref(),
+                p.tag.as_deref(),
+                limit,
+                now,
+                self.day_start(now),
+                self.config.new_per_day,
+            )
             .map_err(|e| e.to_string())?;
         Ok(Json(DueCards { cards }))
     }
@@ -264,15 +275,29 @@ A new prompt must not already be used by another card in the same deck.",
     }
 
     #[tool(
-        description = "List every deck with its total card count, how many cards are still new (never reviewed), and how many reviews are due now.",
+        description = "List every deck with its total card count, how many cards are still new (never reviewed), how many reviews are due now, \
+and how many new cards can still be introduced today under the daily cap.",
         annotations(read_only_hint = true)
     )]
     pub async fn list_decks(&self) -> Result<Json<Decks>, String> {
+        let now = (self.clock)();
         let decks = self
             .store
-            .list_decks((self.clock)())
+            .list_decks(now, self.day_start(now), self.config.new_per_day)
             .map_err(|e| e.to_string())?;
         Ok(Json(Decks { decks }))
+    }
+}
+
+impl Tools {
+    /// The latest local midnight in `TZ`, as UTC.
+    fn day_start(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        let tz = self.config.tz;
+        let day = now.with_timezone(&tz).date_naive();
+        // A DST gap can skip midnight; the day then starts at the first whole hour that exists.
+        (0..24)
+            .find_map(|h| day.and_hms_opt(h, 0, 0)?.and_local_timezone(tz).earliest())
+            .map_or(now, |t| t.with_timezone(&Utc))
     }
 }
 

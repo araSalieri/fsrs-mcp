@@ -2,9 +2,15 @@ use std::{path::Path, sync::Mutex};
 
 use chrono::{DateTime, Utc};
 use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
 use crate::tools::{AddCardsResult, Card, DeckSummary, NewCard, UpdateCardParams};
+
+/// How many more new cards deck `c.deck` may introduce today: `:new_per_day` minus its cards
+/// first reviewed (before-state New) since `:day_start`. Negative once over the cap.
+const LEFT_TODAY: &str =
+    "(:new_per_day - (SELECT COUNT(*) FROM review_log l JOIN cards i ON i.id = l.card_id
+    WHERE i.deck = c.deck AND l.state = 0 AND l.reviewed_at >= :day_start))";
 
 /// Schema steps, applied in order. `user_version` holds how many have run.
 /// Timestamps are UTC unix seconds. FSRS columns default to rs-fsrs's
@@ -141,24 +147,39 @@ impl Store {
     }
 
     /// Cards to quiz now, optionally only in `deck` or with `tag`:
-    /// reviews due at or before `now`, oldest due first, then new cards in creation order.
+    /// reviews due at or before `now`, oldest due first, then new cards in creation order,
+    /// at most `new_per_day` per deck counting those introduced since `day_start`.
     pub fn due_cards(
         &self,
         deck: Option<&str>,
         tag: Option<&str>,
         limit: u32,
         now: DateTime<Utc>,
+        day_start: DateTime<Utc>,
+        new_per_day: u32,
     ) -> rusqlite::Result<Vec<Card>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, deck, prompt, answers, tags FROM cards
-             WHERE (state = 0 OR due <= ?4)
-               AND (?1 IS NULL OR deck = ?1)
-               AND (?2 IS NULL OR EXISTS (SELECT 1 FROM json_each(tags) WHERE value = ?2))
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, deck, prompt, answers, tags FROM (
+                SELECT *, ROW_NUMBER() OVER (PARTITION BY deck, state ORDER BY created_at, id) AS n
+                FROM cards
+                WHERE (state = 0 OR due <= :now)
+                  AND (:deck IS NULL OR deck = :deck)
+                  AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(tags) WHERE value = :tag))
+             ) AS c
+             WHERE state != 0 OR n <= {LEFT_TODAY}
              ORDER BY state = 0, CASE state WHEN 0 THEN created_at ELSE due END, id
-             LIMIT ?3",
-        )?;
-        stmt.query_map(params![deck, tag, limit, now.timestamp()], |r| {
+             LIMIT :limit"
+        ))?;
+        let args = named_params! {
+            ":deck": deck,
+            ":tag": tag,
+            ":limit": limit,
+            ":now": now.timestamp(),
+            ":day_start": day_start.timestamp(),
+            ":new_per_day": new_per_day,
+        };
+        stmt.query_map(args, |r| {
             Ok(Card {
                 id: r.get(0)?,
                 deck: r.get(1)?,
@@ -229,18 +250,31 @@ impl Store {
         Ok(Some((next.card, answers)))
     }
 
-    pub fn list_decks(&self, now: DateTime<Utc>) -> rusqlite::Result<Vec<DeckSummary>> {
+    /// Counts per deck; `new_today` uses the same cap as `due_cards`.
+    pub fn list_decks(
+        &self,
+        now: DateTime<Utc>,
+        day_start: DateTime<Utc>,
+        new_per_day: u32,
+    ) -> rusqlite::Result<Vec<DeckSummary>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT deck, COUNT(*), SUM(state = 0), SUM(state != 0 AND due <= ?1)
-             FROM cards GROUP BY deck ORDER BY deck",
-        )?;
-        stmt.query_map([now.timestamp()], |r| {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT deck, COUNT(*), SUM(state = 0), SUM(state != 0 AND due <= :now),
+                MIN(SUM(state = 0), MAX(0, {LEFT_TODAY}))
+             FROM cards AS c GROUP BY deck ORDER BY deck"
+        ))?;
+        let args = named_params! {
+            ":now": now.timestamp(),
+            ":day_start": day_start.timestamp(),
+            ":new_per_day": new_per_day,
+        };
+        stmt.query_map(args, |r| {
             Ok(DeckSummary {
                 deck: r.get(0)?,
                 total: r.get(1)?,
                 new: r.get(2)?,
                 due: r.get(3)?,
+                new_today: r.get(4)?,
             })
         })?
         .collect()
