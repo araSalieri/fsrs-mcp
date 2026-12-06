@@ -5,11 +5,11 @@ use common::{Harness, card, config};
 use fsrs_mcp::{
     config::Config,
     store::Store,
-    tools::{DeckSummary, DueCard, Tools},
+    tools::{Card, DeckSummary, Tools},
 };
 use rmcp::Json;
 
-fn prompts(cards: &[DueCard]) -> Vec<&str> {
+fn prompts(cards: &[Card]) -> Vec<&str> {
     cards.iter().map(|c| c.prompt.as_str()).collect()
 }
 

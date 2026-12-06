@@ -9,7 +9,7 @@ use fsrs_mcp::{
     config::Config,
     store::Store,
     tools::{
-        AddCardsParams, AddCardsResult, DueCard, GetDueParams, NewCard, ReviewParams, ReviewResult,
+        AddCardsParams, AddCardsResult, Card, GetDueParams, NewCard, ReviewParams, ReviewResult,
         Tools,
     },
 };
@@ -67,7 +67,7 @@ impl Harness {
         deck: Option<&str>,
         tag: Option<&str>,
         limit: Option<u32>,
-    ) -> Result<Vec<DueCard>, String> {
+    ) -> Result<Vec<Card>, String> {
         let params = GetDueParams {
             deck: deck.map(Into::into),
             tag: tag.map(Into::into),

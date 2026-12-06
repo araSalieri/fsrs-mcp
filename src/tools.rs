@@ -84,6 +84,32 @@ pub struct Decks {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct UpdateCardParams {
+    pub card_id: i64,
+    /// New prompt. Omit to keep the current one.
+    pub prompt: Option<String>,
+    /// New full list of accepted answers. Omit to keep the current ones.
+    pub answers: Option<Vec<String>>,
+    /// New full list of tags. Omit to keep the current ones.
+    pub tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CardId {
+    pub card_id: i64,
+}
+
+/// A card's content, without its schedule.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Card {
+    pub id: i64,
+    pub deck: String,
+    pub prompt: String,
+    pub answers: Vec<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetDueParams {
     /// Only cards in this deck.
     pub deck: Option<String>,
@@ -94,18 +120,8 @@ pub struct GetDueParams {
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct DueCard {
-    pub id: i64,
-    pub deck: String,
-    pub prompt: String,
-    /// Accepted answers, for grading. Do not show them before the user answers.
-    pub answers: Vec<String>,
-    pub tags: Vec<String>,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
 pub struct DueCards {
-    pub cards: Vec<DueCard>,
+    pub cards: Vec<Card>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -156,19 +172,8 @@ impl Tools {
             return Err("deck must not be empty".into());
         }
         for (i, c) in (1..).zip(&mut p.cards) {
-            c.prompt = c.prompt.trim().to_string();
-            if c.prompt.is_empty() {
-                return Err(format!("card {i}: prompt must not be empty"));
-            }
-            for a in &mut c.answers {
-                *a = a.trim().to_string();
-            }
-            if c.answers.is_empty() || c.answers.iter().any(String::is_empty) {
-                return Err(format!(
-                    "card {i} ({:?}): needs at least one answer, and no answer may be empty",
-                    c.prompt
-                ));
-            }
+            clean_prompt(&mut c.prompt).map_err(|e| format!("card {i}: {e}"))?;
+            clean_answers(&mut c.answers).map_err(|e| format!("card {i} ({:?}): {e}", c.prompt))?;
         }
         let now = (self.clock)();
         self.store
@@ -205,13 +210,57 @@ impl Tools {
             .store
             .review(p.card_id, &fsrs, rating, now)
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("no card with id {}", p.card_id))?;
+            .ok_or_else(|| format!("unknown card id {}", p.card_id))?;
         Ok(Json(ReviewResult {
             result: if p.pass { "pass" } else { "fail" }.into(),
             due: card.due.to_rfc3339_opts(SecondsFormat::Secs, true),
             interval: human(card.due - now),
             answers,
         }))
+    }
+
+    #[tool(
+        description = "Fix a card's prompt, answers or tags. Only the fields given change, and the card keeps its review schedule and history. \
+A new prompt must not already be used by another card in the same deck.",
+        annotations(destructive_hint = false)
+    )]
+    pub async fn update_card(
+        &self,
+        Parameters(mut p): Parameters<UpdateCardParams>,
+    ) -> Result<Json<Card>, String> {
+        if let Some(prompt) = &mut p.prompt {
+            clean_prompt(prompt)?;
+        }
+        if let Some(answers) = &mut p.answers {
+            clean_answers(answers)?;
+        }
+        let id = p.card_id;
+        match self.store.update_card(&p) {
+            Ok(Some(card)) => Ok(Json(card)),
+            Ok(None) => Err(format!("unknown card id {id}")),
+            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) => {
+                Err(format!(
+                    "another card in the deck already has the prompt {:?}",
+                    p.prompt.unwrap_or_default()
+                ))
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    #[tool(
+        description = "Delete a card and its review history for good. Use only when the learner asks to remove a card.",
+        annotations(destructive_hint = true)
+    )]
+    pub async fn delete_card(
+        &self,
+        Parameters(CardId { card_id }): Parameters<CardId>,
+    ) -> Result<String, String> {
+        match self.store.delete_card(card_id) {
+            Ok(true) => Ok(format!("deleted card {card_id}")),
+            Ok(false) => Err(format!("unknown card id {card_id}")),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     #[tool(
@@ -225,6 +274,26 @@ impl Tools {
             .map_err(|e| e.to_string())?;
         Ok(Json(Decks { decks }))
     }
+}
+
+/// Trims a prompt in place and rejects an empty one.
+fn clean_prompt(prompt: &mut String) -> Result<(), &'static str> {
+    *prompt = prompt.trim().to_string();
+    if prompt.is_empty() {
+        return Err("prompt must not be empty");
+    }
+    Ok(())
+}
+
+/// Trims answers in place and requires at least one, none empty.
+fn clean_answers(answers: &mut [String]) -> Result<(), &'static str> {
+    for a in answers.iter_mut() {
+        *a = a.trim().to_string();
+    }
+    if answers.is_empty() || answers.iter().any(String::is_empty) {
+        return Err("needs at least one answer, and no answer may be empty");
+    }
+    Ok(())
 }
 
 /// A duration in the largest whole unit, e.g. "10 minutes", "1 day".

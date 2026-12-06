@@ -1,10 +1,10 @@
 use std::{path::Path, sync::Mutex};
 
 use chrono::{DateTime, Utc};
-use rs_fsrs::{Card, FSRS, Rating, State};
+use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::tools::{AddCardsResult, DeckSummary, DueCard, NewCard};
+use crate::tools::{AddCardsResult, Card, DeckSummary, NewCard, UpdateCardParams};
 
 /// Schema steps, applied in order. `user_version` holds how many have run.
 /// Timestamps are UTC unix seconds. FSRS columns default to rs-fsrs's
@@ -106,6 +106,40 @@ impl Store {
         Ok(result)
     }
 
+    /// Sets the given content fields of a card and leaves its schedule alone.
+    /// Returns None for an unknown id, and a constraint error when the prompt clashes in the deck.
+    pub fn update_card(&self, p: &UpdateCardParams) -> rusqlite::Result<Option<Card>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "UPDATE cards SET prompt = COALESCE(?2, prompt), answers = COALESCE(?3, answers),
+             tags = COALESCE(?4, tags) WHERE id = ?1
+             RETURNING id, deck, prompt, answers, tags",
+            params![
+                p.card_id,
+                p.prompt,
+                p.answers.as_deref().map(json),
+                p.tags.as_deref().map(json)
+            ],
+            |r| {
+                Ok(Card {
+                    id: r.get(0)?,
+                    deck: r.get(1)?,
+                    prompt: r.get(2)?,
+                    answers: from_json(&r.get::<_, String>(3)?),
+                    tags: from_json(&r.get::<_, String>(4)?),
+                })
+            },
+        )
+        .optional()
+    }
+
+    /// Deletes a card; its review log rows go with it (ON DELETE CASCADE).
+    /// Returns false for an unknown id.
+    pub fn delete_card(&self, id: i64) -> rusqlite::Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.execute("DELETE FROM cards WHERE id = ?1", [id])? == 1)
+    }
+
     /// Cards to quiz now, optionally only in `deck` or with `tag`:
     /// reviews due at or before `now`, oldest due first, then new cards in creation order.
     pub fn due_cards(
@@ -114,7 +148,7 @@ impl Store {
         tag: Option<&str>,
         limit: u32,
         now: DateTime<Utc>,
-    ) -> rusqlite::Result<Vec<DueCard>> {
+    ) -> rusqlite::Result<Vec<Card>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, deck, prompt, answers, tags FROM cards
@@ -125,7 +159,7 @@ impl Store {
              LIMIT ?3",
         )?;
         stmt.query_map(params![deck, tag, limit, now.timestamp()], |r| {
-            Ok(DueCard {
+            Ok(Card {
                 id: r.get(0)?,
                 deck: r.get(1)?,
                 prompt: r.get(2)?,
@@ -144,7 +178,7 @@ impl Store {
         fsrs: &FSRS,
         rating: Rating,
         now: DateTime<Utc>,
-    ) -> rusqlite::Result<Option<(Card, Vec<String>)>> {
+    ) -> rusqlite::Result<Option<(FsrsCard, Vec<String>)>> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let Some((card, answers)) = tx
@@ -218,9 +252,9 @@ fn json(v: &[String]) -> String {
 }
 
 /// Reads the first nine columns, in `cards` order from `due`, as an rs-fsrs card.
-fn fsrs_card(r: &Row) -> rusqlite::Result<Card> {
+fn fsrs_card(r: &Row) -> rusqlite::Result<FsrsCard> {
     let time = |i| r.get(i).map(|t| DateTime::from_timestamp(t, 0).unwrap());
-    Ok(Card {
+    Ok(FsrsCard {
         due: time(0)?,
         stability: r.get(1)?,
         difficulty: r.get(2)?,
