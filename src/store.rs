@@ -1,9 +1,9 @@
 use std::{path::Path, sync::Mutex};
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::tools::{AddCardsResult, DeckSummary, NewCard};
+use crate::tools::{AddCardsResult, Card, DeckSummary, NewCard, UpdateCardParams};
 
 /// Schema steps, applied in order. `user_version` holds how many have run.
 /// Timestamps are UTC unix seconds. FSRS columns default to rs-fsrs's
@@ -103,6 +103,40 @@ impl Store {
         }
         tx.commit()?;
         Ok(result)
+    }
+
+    /// Sets the given content fields of a card and leaves its schedule alone.
+    /// Returns None for an unknown id, and a constraint error when the prompt clashes in the deck.
+    pub fn update_card(&self, p: &UpdateCardParams) -> rusqlite::Result<Option<Card>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "UPDATE cards SET prompt = COALESCE(?2, prompt), answers = COALESCE(?3, answers),
+             tags = COALESCE(?4, tags) WHERE id = ?1
+             RETURNING id, deck, prompt, answers, tags",
+            params![
+                p.card_id,
+                p.prompt,
+                p.answers.as_deref().map(json),
+                p.tags.as_deref().map(json)
+            ],
+            |r| {
+                Ok(Card {
+                    id: r.get(0)?,
+                    deck: r.get(1)?,
+                    prompt: r.get(2)?,
+                    answers: serde_json::from_str(&r.get::<_, String>(3)?).unwrap(),
+                    tags: serde_json::from_str(&r.get::<_, String>(4)?).unwrap(),
+                })
+            },
+        )
+        .optional()
+    }
+
+    /// Deletes a card; its review log rows go with it (ON DELETE CASCADE).
+    /// Returns false for an unknown id.
+    pub fn delete_card(&self, id: i64) -> rusqlite::Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.execute("DELETE FROM cards WHERE id = ?1", [id])? == 1)
     }
 
     pub fn list_decks(&self) -> rusqlite::Result<Vec<DeckSummary>> {

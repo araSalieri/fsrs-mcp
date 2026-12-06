@@ -63,4 +63,6 @@ async fn the_right_token_reaches_the_mcp_handler() {
     };
     assert_eq!(tool("list_decks")["annotations"]["readOnlyHint"], true);
     assert_eq!(tool("add_cards")["annotations"]["destructiveHint"], false);
+    assert_eq!(tool("update_card")["annotations"]["destructiveHint"], false);
+    assert_eq!(tool("delete_card")["annotations"]["destructiveHint"], true);
 }
