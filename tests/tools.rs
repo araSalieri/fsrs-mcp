@@ -38,12 +38,14 @@ async fn added_cards_show_up_in_list_decks_as_new() {
             DeckSummary {
                 deck: "kanji".into(),
                 total: 2,
-                new: 2
+                new: 2,
+                due: 0
             },
             DeckSummary {
                 deck: "rust".into(),
                 total: 1,
-                new: 1
+                new: 1,
+                due: 0
             },
         ]
     );
@@ -75,7 +77,8 @@ async fn duplicate_prompts_are_skipped_in_the_deck_and_within_one_call() {
         vec![DeckSummary {
             deck: "kanji".into(),
             total: 2,
-            new: 2
+            new: 2,
+            due: 0
         }]
     );
 }
@@ -154,7 +157,8 @@ async fn cards_survive_closing_and_reopening_the_database() {
         vec![DeckSummary {
             deck: "kanji".into(),
             total: 1,
-            new: 1
+            new: 1,
+            due: 0
         }]
     );
     let r = h
