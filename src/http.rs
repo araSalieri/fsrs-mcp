@@ -19,8 +19,7 @@ pub fn router(tools: Tools, token: &str) -> Router {
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
-        // The default only allows localhost Host headers, but clients reach us over Tailscale or the LAN.
-        // The bearer token is the protection here.
+        // The default only allows localhost Host headers, but clients reach us over Tailscale or the LAN. The bearer token is the protection here.
         .disable_allowed_hosts();
     let mcp = StreamableHttpService::new(
         move || Ok(tools.clone()),
@@ -40,8 +39,10 @@ async fn require_bearer(State(token): State<Arc<str>>, req: Request, next: Next)
         .headers()
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| t.as_bytes().ct_eq(token.as_bytes()).into());
+        .and_then(|v| v.split_once(' '))
+        // The auth scheme is case-insensitive (RFC 9110).
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .is_some_and(|(_, t)| t.as_bytes().ct_eq(token.as_bytes()).into());
     if ok {
         next.run(req).await
     } else {
