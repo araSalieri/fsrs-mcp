@@ -78,7 +78,12 @@ async fn deck_and_tag_filters_narrow_the_cards() {
 
 #[tokio::test]
 async fn limit_defaults_to_10_and_is_capped_at_100() {
-    let h = Harness::new();
+    // A cap above 120 so the daily new-card cap doesn't hide the limit.
+    let config = Config {
+        new_per_day: 200,
+        ..config()
+    };
+    let h = Harness::with(Store::open_in_memory().unwrap(), config);
     let cards = (1..=120)
         .map(|i| card(&format!("card {i}"), &["x"]))
         .collect();
@@ -235,13 +240,15 @@ async fn list_decks_counts_reviews_due_now() {
                 deck: "kanji".into(),
                 total: 3,
                 new: 1,
-                due: 1
+                due: 1,
+                new_today: 1
             },
             DeckSummary {
                 deck: "rust".into(),
                 total: 1,
                 new: 1,
-                due: 0
+                due: 0,
+                new_today: 1
             },
         ]
     );
