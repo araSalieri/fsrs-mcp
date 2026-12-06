@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use common::{Harness, card};
 use fsrs_mcp::{
     store::Store,
-    tools::{Card, CardId, UpdateCardParams},
+    tools::{Card, DeleteCardParams, UpdateCardParams},
 };
 use rmcp::{Json, handler::server::wrapper::Parameters};
 use rusqlite::Connection;
@@ -60,7 +60,7 @@ async fn update_card(h: &Harness, p: UpdateCardParams) -> Result<Card, String> {
 }
 
 async fn delete_card(h: &Harness, card_id: i64) -> Result<String, String> {
-    h.tools.delete_card(Parameters(CardId { card_id })).await
+    h.tools.delete_card(Parameters(DeleteCardParams { card_id })).await
 }
 
 fn update(card_id: i64) -> UpdateCardParams {

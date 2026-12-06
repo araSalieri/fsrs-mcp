@@ -5,7 +5,7 @@ use common::{Harness, card, config};
 use fsrs_mcp::{
     config::Config,
     store::Store,
-    tools::{Card, DeckSummary, Tools},
+    tools::{Card, DeckSummary, Outcome, Tools},
 };
 use rmcp::Json;
 
@@ -101,7 +101,7 @@ async fn a_pass_schedules_the_card_later_and_shows_the_answers() {
 
     let r = h.review(id, true).await.unwrap();
 
-    assert_eq!(r.result, "pass");
+    assert_eq!(r.result, Outcome::Pass);
     assert_eq!(r.answers, vec!["mountain", "mount"]);
     assert_eq!(due(&r), h.now() + Duration::minutes(10));
     assert_eq!(r.interval, "10 minutes");
@@ -171,7 +171,7 @@ async fn a_fail_brings_a_known_card_back_within_minutes() {
 
     let r = h.review(id, false).await.unwrap();
 
-    assert_eq!(r.result, "fail");
+    assert_eq!(r.result, Outcome::Fail);
     assert_eq!(r.answers, vec!["mountain", "mount"]);
     assert_eq!(r.interval, "5 minutes");
     assert!(h.get_due(None, None, None).await.unwrap().is_empty());
