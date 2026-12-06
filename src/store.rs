@@ -1,7 +1,8 @@
 use std::{path::Path, sync::Mutex};
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, params};
+use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::tools::{AddCardsResult, Card, DeckSummary, NewCard, UpdateCardParams};
 
@@ -124,8 +125,8 @@ impl Store {
                     id: r.get(0)?,
                     deck: r.get(1)?,
                     prompt: r.get(2)?,
-                    answers: serde_json::from_str(&r.get::<_, String>(3)?).unwrap(),
-                    tags: serde_json::from_str(&r.get::<_, String>(4)?).unwrap(),
+                    answers: from_json(&r.get::<_, String>(3)?),
+                    tags: from_json(&r.get::<_, String>(4)?),
                 })
             },
         )
@@ -139,16 +140,107 @@ impl Store {
         Ok(conn.execute("DELETE FROM cards WHERE id = ?1", [id])? == 1)
     }
 
-    pub fn list_decks(&self) -> rusqlite::Result<Vec<DeckSummary>> {
+    /// Cards to quiz now, optionally only in `deck` or with `tag`:
+    /// reviews due at or before `now`, oldest due first, then new cards in creation order.
+    pub fn due_cards(
+        &self,
+        deck: Option<&str>,
+        tag: Option<&str>,
+        limit: u32,
+        now: DateTime<Utc>,
+    ) -> rusqlite::Result<Vec<Card>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT deck, COUNT(*), SUM(state = 0) FROM cards GROUP BY deck ORDER BY deck",
+            "SELECT id, deck, prompt, answers, tags FROM cards
+             WHERE (state = 0 OR due <= ?4)
+               AND (?1 IS NULL OR deck = ?1)
+               AND (?2 IS NULL OR EXISTS (SELECT 1 FROM json_each(tags) WHERE value = ?2))
+             ORDER BY state = 0, CASE state WHEN 0 THEN created_at ELSE due END, id
+             LIMIT ?3",
         )?;
-        stmt.query_map([], |r| {
+        stmt.query_map(params![deck, tag, limit, now.timestamp()], |r| {
+            Ok(Card {
+                id: r.get(0)?,
+                deck: r.get(1)?,
+                prompt: r.get(2)?,
+                answers: from_json(&r.get::<_, String>(3)?),
+                tags: from_json(&r.get::<_, String>(4)?),
+            })
+        })?
+        .collect()
+    }
+
+    /// Schedules card `id` with `rating` and logs the review, in one transaction.
+    /// Returns the rescheduled card and its accepted answers, or None if there is no such card.
+    pub fn review(
+        &self,
+        id: i64,
+        fsrs: &FSRS,
+        rating: Rating,
+        now: DateTime<Utc>,
+    ) -> rusqlite::Result<Option<(FsrsCard, Vec<String>)>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let Some((card, answers)) = tx
+            .query_row(
+                "SELECT due, stability, difficulty, elapsed_days, scheduled_days,
+                        reps, lapses, state, last_review, answers
+                 FROM cards WHERE id = ?1",
+                [id],
+                |r| Ok((fsrs_card(r)?, from_json(&r.get::<_, String>(9)?))),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let next = fsrs.next(card, now, rating);
+        let c = &next.card;
+        tx.execute(
+            "UPDATE cards SET due = ?2, stability = ?3, difficulty = ?4, elapsed_days = ?5,
+                scheduled_days = ?6, reps = ?7, lapses = ?8, state = ?9, last_review = ?10
+             WHERE id = ?1",
+            params![
+                id,
+                c.due.timestamp(),
+                c.stability,
+                c.difficulty,
+                c.elapsed_days,
+                c.scheduled_days,
+                c.reps,
+                c.lapses,
+                c.state as i64,
+                c.last_review.timestamp()
+            ],
+        )?;
+        let log = &next.review_log;
+        tx.execute(
+            "INSERT INTO review_log (card_id, rating, state, elapsed_days, scheduled_days, reviewed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                id,
+                log.rating as i64,
+                log.state as i64,
+                log.elapsed_days,
+                log.scheduled_days,
+                log.reviewed_date.timestamp()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Some((next.card, answers)))
+    }
+
+    pub fn list_decks(&self, now: DateTime<Utc>) -> rusqlite::Result<Vec<DeckSummary>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT deck, COUNT(*), SUM(state = 0), SUM(state != 0 AND due <= ?1)
+             FROM cards GROUP BY deck ORDER BY deck",
+        )?;
+        stmt.query_map([now.timestamp()], |r| {
             Ok(DeckSummary {
                 deck: r.get(0)?,
                 total: r.get(1)?,
                 new: r.get(2)?,
+                due: r.get(3)?,
             })
         })?
         .collect()
@@ -157,4 +249,30 @@ impl Store {
 
 fn json(v: &[String]) -> String {
     serde_json::to_string(v).unwrap()
+}
+
+/// Reads the first nine columns, in `cards` order from `due`, as an rs-fsrs card.
+fn fsrs_card(r: &Row) -> rusqlite::Result<FsrsCard> {
+    let time = |i| r.get(i).map(|t| DateTime::from_timestamp(t, 0).unwrap());
+    Ok(FsrsCard {
+        due: time(0)?,
+        stability: r.get(1)?,
+        difficulty: r.get(2)?,
+        elapsed_days: r.get(3)?,
+        scheduled_days: r.get(4)?,
+        reps: r.get(5)?,
+        lapses: r.get(6)?,
+        state: match r.get::<_, i64>(7)? {
+            0 => State::New,
+            1 => State::Learning,
+            2 => State::Review,
+            _ => State::Relearning,
+        },
+        last_review: time(8)?,
+    })
+}
+
+// Only this module writes these columns, always from `json`.
+fn from_json(s: &str) -> Vec<String> {
+    serde_json::from_str(s).unwrap()
 }
