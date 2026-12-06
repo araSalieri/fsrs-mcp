@@ -9,10 +9,20 @@ git clone https://github.com/araSalieri/fsrs-mcp.git
 cd fsrs-mcp
 cp .env.example .env
 # set FSRS_TOKEN in .env, e.g. to the output of: openssl rand -hex 32
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
 
-The server refuses to start without `FSRS_TOKEN`. If the container keeps restarting, check `docker compose logs`. `.env.example` lists every setting with its default. To upgrade, `git pull` and run `docker compose up -d --build` again; the cards stay on the `data` volume.
+The image is `ghcr.io/arasalieri/fsrs-mcp`. To build it from source instead, run `docker compose up -d --build`. The server refuses to start without `FSRS_TOKEN`. If the container keeps restarting, check `docker compose logs`. `.env.example` lists every setting with its default. To upgrade, run `docker compose pull` and `docker compose up -d` again; the cards stay on the `data` volume.
+
+## Release
+
+CI runs `scripts/check.sh` (fmt, clippy, tests) on every push and pull request. Run it before committing. Pushing a `v*` tag runs the checks, then publishes the image as the version (`v0.2.0` becomes `0.2.0`) and `latest`:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
 
 ## Limit access to Tailscale or the LAN
 
