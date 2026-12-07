@@ -1,7 +1,7 @@
 mod common;
 
 use chrono::Duration;
-use common::{Harness, card, prompts};
+use common::{Harness, TempDb, card, prompts};
 use fsrs_mcp::{
     store::Store,
     tools::{Card, DeckSummary, NewCard},
@@ -136,25 +136,19 @@ async fn an_empty_deck_name_or_a_negative_cap_is_rejected() {
 
 #[tokio::test]
 async fn a_cap_survives_closing_and_reopening_the_database() {
-    let path = std::env::temp_dir().join(format!("fsrs-mcp-deck-cap-{}.db", std::process::id()));
-    let remove = || {
-        for ext in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
-        }
-    };
-    remove();
+    let db = TempDb::new("deck-cap");
+    let path = &db.0;
 
-    let h = Harness::with_store(Store::open(&path).unwrap());
+    let h = Harness::with_store(Store::open(path).unwrap());
     add(&h, "japanese", 3).await;
     h.set_deck_new_per_day("japanese", Some(1)).await.unwrap();
     drop(h);
-    let h = Harness::with_store(Store::open(&path).unwrap());
+    let h = Harness::with_store(Store::open(path).unwrap());
 
     assert_eq!(
         prompts(&h.get_due(None, None, None).await.unwrap()),
         ["japanese 1"]
     );
-    remove();
 }
 
 #[tokio::test]

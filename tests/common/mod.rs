@@ -128,6 +128,30 @@ pub fn config() -> Config {
     }
 }
 
+/// A database file path in the temp dir, unique per name and process. Its files are removed on creation and on drop, even if the test panics.
+pub struct TempDb(pub std::path::PathBuf);
+
+impl TempDb {
+    pub fn new(name: &str) -> Self {
+        let db =
+            Self(std::env::temp_dir().join(format!("fsrs-mcp-{name}-{}.db", std::process::id())));
+        db.remove();
+        db
+    }
+
+    fn remove(&self) {
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", self.0.display()));
+        }
+    }
+}
+
+impl Drop for TempDb {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
 pub fn card(prompt: &str, answers: &[&str]) -> NewCard {
     NewCard {
         prompt: prompt.into(),
