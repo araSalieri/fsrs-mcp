@@ -9,8 +9,8 @@ use fsrs_mcp::{
     config::Config,
     store::Store,
     tools::{
-        AddCardsParams, AddCardsResult, Card, DeckSummary, DeleteCardParams, GetDueParams, NewCard,
-        ReviewParams, ReviewResult, Tools, UpdateCardParams,
+        AddCardsParams, AddCardsResult, Card, DeckCap, DeckSummary, DeleteCardParams, GetDueParams,
+        NewCard, ReviewParams, ReviewResult, SetDeckNewPerDayParams, Tools, UpdateCardParams,
     },
 };
 use rmcp::{Json, handler::server::wrapper::Parameters};
@@ -96,6 +96,21 @@ impl Harness {
             .await
     }
 
+    pub async fn set_deck_new_per_day(
+        &self,
+        deck: &str,
+        new_per_day: Option<i64>,
+    ) -> Result<DeckCap, String> {
+        let params = SetDeckNewPerDayParams {
+            deck: deck.into(),
+            new_per_day,
+        };
+        self.tools
+            .set_deck_new_per_day(Parameters(params))
+            .await
+            .map(|Json(r)| r)
+    }
+
     pub async fn list_decks(&self) -> Result<Vec<DeckSummary>, String> {
         self.tools.list_decks().await.map(|Json(r)| r.decks)
     }
@@ -110,6 +125,30 @@ pub fn config() -> Config {
         tz: Tz::UTC,
         db_path: ":memory:".into(),
         listen_addr: "127.0.0.1:0".into(),
+    }
+}
+
+/// A database file path in the temp dir, unique per name and process. Its files are removed on creation and on drop, even if the test panics.
+pub struct TempDb(pub std::path::PathBuf);
+
+impl TempDb {
+    pub fn new(name: &str) -> Self {
+        let db =
+            Self(std::env::temp_dir().join(format!("fsrs-mcp-{name}-{}.db", std::process::id())));
+        db.remove();
+        db
+    }
+
+    fn remove(&self) {
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", self.0.display()));
+        }
+    }
+}
+
+impl Drop for TempDb {
+    fn drop(&mut self) {
+        self.remove();
     }
 }
 

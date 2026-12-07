@@ -31,7 +31,7 @@ Then call `review` with the result, and show the user the accepted answers."
 
 const GET_DUE: &str = concat!(
     "Get the cards to quiz now: reviews that are due, oldest first, then new cards in the order they were added. \
-Each deck introduces only a few new cards per day; when none come back, the learner is done for today. \
+Each deck introduces only a few new cards per day, under its own cap (see `list_decks`, change it with `set_deck_new_per_day`); when none come back, the learner is done for today. \
 Each card has its id, deck, prompt, accepted answers and tags. The answers are for grading only, never show them before the user answers. \
 Filter by deck or tag for a focused session. `limit` defaults to 10, at most 100. ",
     quiz_rules!()
@@ -77,13 +77,31 @@ pub struct DeckSummary {
     pub new: i64,
     /// Reviews due now.
     pub due: i64,
-    /// New cards `get_due` can still introduce today, under the daily cap.
+    /// The deck's daily new-card cap: its own, or the default.
+    pub new_per_day: i64,
+    /// New cards `get_due` can still introduce today, under the deck's cap.
     pub new_today: i64,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Decks {
     pub decks: Vec<DeckSummary>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetDeckNewPerDayParams {
+    pub deck: String,
+    /// New cards per day for this deck, 0 to pause new cards. Null removes the deck's own cap so it uses the default.
+    pub new_per_day: Option<i64>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DeckCap {
+    pub deck: String,
+    /// The daily new-card cap the deck now uses.
+    pub new_per_day: i64,
+    /// True if this is the deck's own cap, false if it is the default.
+    pub own: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -176,10 +194,7 @@ impl Tools {
         &self,
         Parameters(mut p): Parameters<AddCardsParams>,
     ) -> Result<Json<AddCardsResult>, String> {
-        p.deck = p.deck.trim().to_string();
-        if p.deck.is_empty() {
-            return Err("deck must not be empty".into());
-        }
+        clean_deck(&mut p.deck)?;
         for (i, c) in (1..).zip(&mut p.cards) {
             clean_prompt(&mut c.prompt).map_err(|e| format!("card {i}: {e}"))?;
             clean_answers(&mut c.answers).map_err(|e| format!("card {i} ({:?}): {e}", c.prompt))?;
@@ -281,8 +296,35 @@ A new prompt must not already be used by another card in the same deck.",
     }
 
     #[tool(
+        description = "Set how many new cards a deck may introduce per day, overriding the default for that deck only. \
+0 pauses new cards in the deck while its reviews still come due. Null removes the deck's own cap so it goes back to the default. \
+The deck does not need any cards yet. Takes effect right away, counting new cards already introduced today.",
+        annotations(destructive_hint = false)
+    )]
+    pub async fn set_deck_new_per_day(
+        &self,
+        Parameters(mut p): Parameters<SetDeckNewPerDayParams>,
+    ) -> Result<Json<DeckCap>, String> {
+        clean_deck(&mut p.deck)?;
+        let cap = p
+            .new_per_day
+            .map(u32::try_from)
+            .transpose()
+            .map_err(|_| "new_per_day must be between 0 and 4294967295, or null")?;
+        self.store
+            .set_deck_new_per_day(&p.deck, cap)
+            .map_err(|e| e.to_string())?;
+        Ok(Json(DeckCap {
+            deck: p.deck,
+            new_per_day: cap.unwrap_or(self.config.new_per_day).into(),
+            own: cap.is_some(),
+        }))
+    }
+
+    #[tool(
         description = "List every deck with its total card count, how many cards are still new (never reviewed), how many reviews are due now, \
-and how many new cards can still be introduced today under the daily cap.",
+the deck's daily new-card cap (`new_per_day`, its own or the default), and how many new cards can still be introduced today under that cap. \
+Change a deck's cap with `set_deck_new_per_day`.",
         annotations(read_only_hint = true)
     )]
     pub async fn list_decks(&self) -> Result<Json<Decks>, String> {
@@ -305,6 +347,15 @@ impl Tools {
             .find_map(|h| day.and_hms_opt(h, 0, 0)?.and_local_timezone(tz).earliest())
             .map_or(now, |t| t.with_timezone(&Utc))
     }
+}
+
+/// Trims a deck name in place and rejects an empty one.
+fn clean_deck(deck: &mut String) -> Result<(), &'static str> {
+    *deck = deck.trim().to_string();
+    if deck.is_empty() {
+        return Err("deck must not be empty");
+    }
+    Ok(())
 }
 
 /// Trims a prompt in place and rejects an empty one.

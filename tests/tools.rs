@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Harness, card};
+use common::{Harness, TempDb, card};
 use fsrs_mcp::{store::Store, tools::DeckSummary};
 
 #[tokio::test]
@@ -34,6 +34,7 @@ async fn added_cards_show_up_in_list_decks_as_new() {
                 total: 2,
                 new: 2,
                 due: 0,
+                new_per_day: 20,
                 new_today: 2
             },
             DeckSummary {
@@ -41,6 +42,7 @@ async fn added_cards_show_up_in_list_decks_as_new() {
                 total: 1,
                 new: 1,
                 due: 0,
+                new_per_day: 20,
                 new_today: 1
             },
         ]
@@ -75,6 +77,7 @@ async fn duplicate_prompts_are_skipped_in_the_deck_and_within_one_call() {
             total: 2,
             new: 2,
             due: 0,
+            new_per_day: 20,
             new_today: 2
         }]
     );
@@ -134,20 +137,15 @@ async fn an_invalid_card_rejects_the_whole_call_and_is_named() {
 
 #[tokio::test]
 async fn cards_survive_closing_and_reopening_the_database() {
-    let path = std::env::temp_dir().join(format!("fsrs-mcp-persistence-{}.db", std::process::id()));
-    let remove = || {
-        for ext in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
-        }
-    };
-    remove();
+    let db = TempDb::new("persistence");
+    let path = &db.0;
 
-    let h = Harness::with_store(Store::open(&path).unwrap());
+    let h = Harness::with_store(Store::open(path).unwrap());
     h.add_cards("kanji", vec![card("日", &["sun"])])
         .await
         .unwrap();
     drop(h);
-    let h = Harness::with_store(Store::open(&path).unwrap());
+    let h = Harness::with_store(Store::open(path).unwrap());
 
     assert_eq!(
         h.list_decks().await.unwrap(),
@@ -156,6 +154,7 @@ async fn cards_survive_closing_and_reopening_the_database() {
             total: 1,
             new: 1,
             due: 0,
+            new_per_day: 20,
             new_today: 1
         }]
     );
@@ -168,6 +167,4 @@ async fn cards_survive_closing_and_reopening_the_database() {
         vec!["日"],
         "the reopened store still knows the prompt"
     );
-    drop(h);
-    remove();
 }
