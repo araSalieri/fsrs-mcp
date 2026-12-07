@@ -1,7 +1,7 @@
 mod common;
 
 use chrono::Duration;
-use common::{Harness, card, prompts};
+use common::{Harness, TempDb, card, prompts};
 use fsrs_mcp::{
     store::Store,
     tools::{Card, DeckSummary, NewCard},
@@ -122,7 +122,7 @@ async fn a_changed_cap_applies_to_the_rest_of_today() {
 }
 
 #[tokio::test]
-async fn an_empty_deck_name_or_a_negative_cap_is_rejected() {
+async fn an_empty_deck_name_or_an_out_of_range_cap_is_rejected() {
     let h = Harness::new();
 
     let e = h.set_deck_new_per_day("  ", Some(1)).await.unwrap_err();
@@ -131,30 +131,29 @@ async fn an_empty_deck_name_or_a_negative_cap_is_rejected() {
         .set_deck_new_per_day("japanese", Some(-1))
         .await
         .unwrap_err();
-    assert_eq!(e, "new_per_day must be a non-negative integer or null");
+    assert_eq!(e, "new_per_day must be between 0 and 4294967295, or null");
+    let e = h
+        .set_deck_new_per_day("japanese", Some(u32::MAX as i64 + 1))
+        .await
+        .unwrap_err();
+    assert_eq!(e, "new_per_day must be between 0 and 4294967295, or null");
 }
 
 #[tokio::test]
 async fn a_cap_survives_closing_and_reopening_the_database() {
-    let path = std::env::temp_dir().join(format!("fsrs-mcp-deck-cap-{}.db", std::process::id()));
-    let remove = || {
-        for ext in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
-        }
-    };
-    remove();
+    let db = TempDb::new("deck-cap");
+    let path = &db.0;
 
-    let h = Harness::with_store(Store::open(&path).unwrap());
+    let h = Harness::with_store(Store::open(path).unwrap());
     add(&h, "japanese", 3).await;
     h.set_deck_new_per_day("japanese", Some(1)).await.unwrap();
     drop(h);
-    let h = Harness::with_store(Store::open(&path).unwrap());
+    let h = Harness::with_store(Store::open(path).unwrap());
 
     assert_eq!(
         prompts(&h.get_due(None, None, None).await.unwrap()),
         ["japanese 1"]
     );
-    remove();
 }
 
 #[tokio::test]
@@ -182,5 +181,76 @@ async fn list_decks_shows_the_cap_each_deck_uses() {
             summary("japanese", 2, 2),
             summary("korean", 0, 0),
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_decks_cap_stays_after_its_last_card_is_deleted() {
+    let h = Harness::new();
+    let ids = add(&h, "japanese", 2).await;
+    h.set_deck_new_per_day("japanese", Some(1)).await.unwrap();
+    for id in ids {
+        h.delete_card(id).await.unwrap();
+    }
+    assert!(h.list_decks().await.unwrap().is_empty());
+
+    add(&h, "japanese", 3).await;
+
+    assert_eq!(
+        prompts(&h.get_due(None, None, None).await.unwrap()),
+        ["japanese 1"]
+    );
+}
+
+#[tokio::test]
+async fn a_cap_can_be_set_on_a_database_made_before_caps_existed() {
+    let db = TempDb::new("deck-cap-upgrade");
+    // The schema as of the first migration, before deck caps.
+    let conn = rusqlite::Connection::open(&db.0).unwrap();
+    conn.execute_batch(
+        "
+        CREATE TABLE cards (
+            id INTEGER PRIMARY KEY,
+            deck TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            answers TEXT NOT NULL,
+            tags TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            due INTEGER NOT NULL,
+            stability REAL NOT NULL DEFAULT 0,
+            difficulty REAL NOT NULL DEFAULT 0,
+            elapsed_days INTEGER NOT NULL DEFAULT 0,
+            scheduled_days INTEGER NOT NULL DEFAULT 0,
+            reps INTEGER NOT NULL DEFAULT 0,
+            lapses INTEGER NOT NULL DEFAULT 0,
+            state INTEGER NOT NULL DEFAULT 0,
+            last_review INTEGER NOT NULL,
+            UNIQUE (deck, prompt)
+        );
+        CREATE TABLE review_log (
+            id INTEGER PRIMARY KEY,
+            card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+            rating INTEGER NOT NULL,
+            state INTEGER NOT NULL,
+            elapsed_days INTEGER NOT NULL,
+            scheduled_days INTEGER NOT NULL,
+            reviewed_at INTEGER NOT NULL
+        );
+        CREATE INDEX review_log_card ON review_log(card_id);
+        INSERT INTO cards (deck, prompt, answers, tags, created_at, due, last_review)
+            VALUES ('japanese', 'old', '[\"x\"]', '[]', 0, 0, 0);
+        PRAGMA user_version = 1;
+        ",
+    )
+    .unwrap();
+    drop(conn);
+
+    let h = Harness::with_store(Store::open(&db.0).unwrap());
+    add(&h, "japanese", 2).await;
+    h.set_deck_new_per_day("japanese", Some(1)).await.unwrap();
+
+    assert_eq!(
+        prompts(&h.get_due(None, None, None).await.unwrap()),
+        ["old"]
     );
 }

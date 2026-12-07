@@ -20,5 +20,5 @@ _Avoid_: Label, topic
 A Card that has never been reviewed.
 
 **Daily New-Card Cap**:
-How many New Cards a Deck may introduce per day. Each Deck has its own; a Deck without one uses the global default. A cap of 0 pauses New Cards in that Deck.
+How many New Cards a Deck may introduce per day. Each Deck has its own; a Deck without one uses the global default. A cap of 0 pauses New Cards in that Deck. A cap can be set for a Deck before it has Cards.
 _Avoid_: Limit, quota

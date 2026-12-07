@@ -99,7 +99,7 @@ pub struct SetDeckNewPerDayParams {
 pub struct DeckCap {
     pub deck: String,
     /// The daily new-card cap the deck now uses.
-    pub new_per_day: u32,
+    pub new_per_day: i64,
     /// True if this is the deck's own cap, false if it is the default.
     pub own: bool,
 }
@@ -194,10 +194,7 @@ impl Tools {
         &self,
         Parameters(mut p): Parameters<AddCardsParams>,
     ) -> Result<Json<AddCardsResult>, String> {
-        p.deck = p.deck.trim().to_string();
-        if p.deck.is_empty() {
-            return Err("deck must not be empty".into());
-        }
+        clean_deck(&mut p.deck)?;
         for (i, c) in (1..).zip(&mut p.cards) {
             clean_prompt(&mut c.prompt).map_err(|e| format!("card {i}: {e}"))?;
             clean_answers(&mut c.answers).map_err(|e| format!("card {i} ({:?}): {e}", c.prompt))?;
@@ -306,24 +303,21 @@ The deck does not need any cards yet. Takes effect right away, counting new card
     )]
     pub async fn set_deck_new_per_day(
         &self,
-        Parameters(p): Parameters<SetDeckNewPerDayParams>,
+        Parameters(mut p): Parameters<SetDeckNewPerDayParams>,
     ) -> Result<Json<DeckCap>, String> {
-        let deck = p.deck.trim().to_string();
-        if deck.is_empty() {
-            return Err("deck must not be empty".into());
-        }
-        let own = p
+        clean_deck(&mut p.deck)?;
+        let cap = p
             .new_per_day
             .map(u32::try_from)
             .transpose()
-            .map_err(|_| "new_per_day must be a non-negative integer or null")?;
+            .map_err(|_| "new_per_day must be between 0 and 4294967295, or null")?;
         self.store
-            .set_deck_new_per_day(&deck, own)
+            .set_deck_new_per_day(&p.deck, cap)
             .map_err(|e| e.to_string())?;
         Ok(Json(DeckCap {
-            deck,
-            new_per_day: own.unwrap_or(self.config.new_per_day),
-            own: own.is_some(),
+            deck: p.deck,
+            new_per_day: cap.unwrap_or(self.config.new_per_day).into(),
+            own: cap.is_some(),
         }))
     }
 
@@ -353,6 +347,15 @@ impl Tools {
             .find_map(|h| day.and_hms_opt(h, 0, 0)?.and_local_timezone(tz).earliest())
             .map_or(now, |t| t.with_timezone(&Utc))
     }
+}
+
+/// Trims a deck name in place and rejects an empty one.
+fn clean_deck(deck: &mut String) -> Result<(), &'static str> {
+    *deck = deck.trim().to_string();
+    if deck.is_empty() {
+        return Err("deck must not be empty");
+    }
+    Ok(())
 }
 
 /// Trims a prompt in place and rejects an empty one.
