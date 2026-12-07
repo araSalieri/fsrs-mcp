@@ -31,7 +31,7 @@ Then call `review` with the result, and show the user the accepted answers."
 
 const GET_DUE: &str = concat!(
     "Get the cards to quiz now: reviews that are due, oldest first, then new cards in the order they were added. \
-Each deck introduces only a few new cards per day; when none come back, the learner is done for today. \
+Each deck introduces only a few new cards per day, under its own cap (see `list_decks`, change it with `set_deck_new_per_day`); when none come back, the learner is done for today. \
 Each card has its id, deck, prompt, accepted answers and tags. The answers are for grading only, never show them before the user answers. \
 Filter by deck or tag for a focused session. `limit` defaults to 10, at most 100. ",
     quiz_rules!()
@@ -77,7 +77,9 @@ pub struct DeckSummary {
     pub new: i64,
     /// Reviews due now.
     pub due: i64,
-    /// New cards `get_due` can still introduce today, under the daily cap.
+    /// The deck's daily new-card cap: its own, or the default.
+    pub new_per_day: i64,
+    /// New cards `get_due` can still introduce today, under the deck's cap.
     pub new_today: i64,
 }
 
@@ -327,7 +329,8 @@ The deck does not need any cards yet. Takes effect right away, counting new card
 
     #[tool(
         description = "List every deck with its total card count, how many cards are still new (never reviewed), how many reviews are due now, \
-and how many new cards can still be introduced today under the daily cap.",
+the deck's daily new-card cap (`new_per_day`, its own or the default), and how many new cards can still be introduced today under that cap. \
+Change a deck's cap with `set_deck_new_per_day`.",
         annotations(read_only_hint = true)
     )]
     pub async fn list_decks(&self) -> Result<Json<Decks>, String> {
