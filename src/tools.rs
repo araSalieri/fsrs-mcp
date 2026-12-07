@@ -87,6 +87,22 @@ pub struct Decks {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetDeckNewPerDayParams {
+    pub deck: String,
+    /// New cards per day for this deck, 0 to pause new cards. Null removes the deck's own cap so it uses the default.
+    pub new_per_day: Option<i64>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DeckCap {
+    pub deck: String,
+    /// The daily new-card cap the deck now uses.
+    pub new_per_day: u32,
+    /// True if this is the deck's own cap, false if it is the default.
+    pub own: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct UpdateCardParams {
     pub card_id: i64,
     /// New prompt. Omit to keep the current one.
@@ -278,6 +294,35 @@ A new prompt must not already be used by another card in the same deck.",
             Ok(false) => Err(format!("unknown card id {card_id}")),
             Err(e) => Err(e.to_string()),
         }
+    }
+
+    #[tool(
+        description = "Set how many new cards a deck may introduce per day, overriding the default for that deck only. \
+0 pauses new cards in the deck while its reviews still come due. Null removes the deck's own cap so it goes back to the default. \
+The deck does not need any cards yet. Takes effect right away, counting new cards already introduced today.",
+        annotations(destructive_hint = false)
+    )]
+    pub async fn set_deck_new_per_day(
+        &self,
+        Parameters(p): Parameters<SetDeckNewPerDayParams>,
+    ) -> Result<Json<DeckCap>, String> {
+        let deck = p.deck.trim().to_string();
+        if deck.is_empty() {
+            return Err("deck must not be empty".into());
+        }
+        let own = p
+            .new_per_day
+            .map(u32::try_from)
+            .transpose()
+            .map_err(|_| "new_per_day must be a non-negative integer or null")?;
+        self.store
+            .set_deck_new_per_day(&deck, own)
+            .map_err(|e| e.to_string())?;
+        Ok(Json(DeckCap {
+            deck,
+            new_per_day: own.unwrap_or(self.config.new_per_day),
+            own: own.is_some(),
+        }))
     }
 
     #[tool(
