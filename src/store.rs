@@ -9,13 +9,15 @@ use crate::tools::{AddCardsResult, Card, DeckSummary, NewCard, UpdateCardParams}
 /// The `state` column value of a never reviewed card, bound to `:new` in queries.
 const NEW: i64 = State::New as i64;
 
-/// How many more new cards deck `c.deck` may introduce today: `:new_per_day` minus its cards first reviewed (before-state New) since `:day_start`. Negative once over the cap.
+/// How many more new cards deck `c.deck` may introduce today: its own cap in `deck_settings`, else `:new_per_day`, minus its cards first reviewed (before-state New) since `:day_start`. Negative once over the cap.
 const LEFT_TODAY: &str =
-    "(:new_per_day - (SELECT COUNT(*) FROM review_log l JOIN cards i ON i.id = l.card_id
+    "(COALESCE((SELECT new_per_day FROM deck_settings s WHERE s.deck = c.deck), :new_per_day)
+    - (SELECT COUNT(*) FROM review_log l JOIN cards i ON i.id = l.card_id
     WHERE i.deck = c.deck AND l.state = :new AND l.reviewed_at >= :day_start))";
 
 /// Schema steps, applied in order. `user_version` holds how many have run. Timestamps are UTC unix seconds. FSRS columns default to rs-fsrs's `Card::default()`, and state 0 is `State::New`.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE cards (
         id INTEGER PRIMARY KEY,
         deck TEXT NOT NULL,
@@ -44,7 +46,14 @@ const MIGRATIONS: &[&str] = &["
         reviewed_at INTEGER NOT NULL
     );
     CREATE INDEX review_log_card ON review_log(card_id);
-"];
+",
+    "
+    CREATE TABLE deck_settings (
+        deck TEXT PRIMARY KEY,
+        new_per_day INTEGER NOT NULL CHECK (new_per_day >= 0)
+    );
+",
+];
 
 /// The single SQLite connection. One user, so one mutex is enough.
 pub struct Store {
@@ -133,6 +142,24 @@ impl Store {
     pub fn delete_card(&self, id: i64) -> rusqlite::Result<bool> {
         let conn = self.conn.lock().unwrap();
         Ok(conn.execute("DELETE FROM cards WHERE id = ?1", [id])? == 1)
+    }
+
+    /// Sets deck `deck`'s own daily new-card cap, or removes it with None. The deck needs no cards yet.
+    pub fn set_deck_new_per_day(
+        &self,
+        deck: &str,
+        new_per_day: Option<u32>,
+    ) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        match new_per_day {
+            Some(n) => conn.execute(
+                "INSERT INTO deck_settings (deck, new_per_day) VALUES (?1, ?2)
+                 ON CONFLICT (deck) DO UPDATE SET new_per_day = excluded.new_per_day",
+                params![deck, n],
+            ),
+            None => conn.execute("DELETE FROM deck_settings WHERE deck = ?1", [deck]),
+        }?;
+        Ok(())
     }
 
     /// Cards to quiz now, optionally only in `deck` or with `tag`: reviews due at or before `now`, oldest due first, then new cards in creation order, at most `new_per_day` per deck counting those introduced since `day_start`.

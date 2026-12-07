@@ -1,0 +1,158 @@
+mod common;
+
+use chrono::Duration;
+use common::{Harness, card, prompts};
+use fsrs_mcp::{
+    store::Store,
+    tools::{Card, NewCard},
+};
+
+/// Adds cards "<deck> 1" to "<deck> n" and returns their ids.
+async fn add(h: &Harness, deck: &str, n: usize) -> Vec<i64> {
+    let cards = (1..=n)
+        .map(|i| card(&format!("{deck} {i}"), &["x"]))
+        .collect();
+    h.add_cards(deck, cards).await.unwrap().created
+}
+
+#[tokio::test]
+async fn a_decks_own_cap_overrides_the_default_for_that_deck_only() {
+    let h = Harness::new();
+    add(&h, "japanese", 25).await;
+    add(&h, "english", 25).await;
+
+    let r = h.set_deck_new_per_day(" japanese ", Some(2)).await.unwrap();
+    assert_eq!(
+        (r.deck.as_str(), r.new_per_day, r.own),
+        ("japanese", 2, true)
+    );
+
+    let due = h.get_due(None, None, Some(100)).await.unwrap();
+    let japanese = due.iter().filter(|c| c.deck == "japanese").count();
+    let english = due.iter().filter(|c| c.deck == "english").count();
+    assert_eq!((japanese, english), (2, 20));
+    let due = h.get_due(Some("japanese"), None, None).await.unwrap();
+    assert_eq!(prompts(&due), ["japanese 1", "japanese 2"]);
+}
+
+#[tokio::test]
+async fn a_cap_of_0_pauses_new_cards_but_reviews_still_come_due() {
+    let h = Harness::new();
+    let ids = add(&h, "japanese", 3).await;
+    h.review(ids[0], false).await.unwrap();
+    h.set_deck_new_per_day("japanese", Some(0)).await.unwrap();
+
+    h.advance(Duration::minutes(10));
+    let due = h.get_due(None, None, None).await.unwrap();
+
+    assert_eq!(prompts(&due), ["japanese 1"]);
+    assert_eq!(h.list_decks().await.unwrap()[0].new_today, 0);
+}
+
+#[tokio::test]
+async fn null_removes_the_decks_own_cap() {
+    let h = Harness::new();
+    add(&h, "japanese", 25).await;
+    h.set_deck_new_per_day("japanese", Some(2)).await.unwrap();
+
+    let r = h.set_deck_new_per_day("japanese", None).await.unwrap();
+
+    assert_eq!((r.new_per_day, r.own), (20, false));
+    assert_eq!(h.get_due(None, None, Some(100)).await.unwrap().len(), 20);
+}
+
+#[tokio::test]
+async fn a_cap_set_before_the_deck_has_cards_applies_once_they_are_added() {
+    let h = Harness::new();
+    h.set_deck_new_per_day("japanese", Some(1)).await.unwrap();
+    assert!(h.list_decks().await.unwrap().is_empty());
+
+    add(&h, "japanese", 3).await;
+
+    assert_eq!(
+        prompts(&h.get_due(None, None, None).await.unwrap()),
+        ["japanese 1"]
+    );
+}
+
+#[tokio::test]
+async fn the_tag_filter_follows_the_decks_cap() {
+    let h = Harness::new();
+    let tagged = |p: &str| NewCard {
+        tags: vec!["n5".into()],
+        ..card(p, &["x"])
+    };
+    h.add_cards("japanese", vec![tagged("a"), tagged("b"), tagged("c")])
+        .await
+        .unwrap();
+    h.add_cards("english", vec![tagged("d"), tagged("e")])
+        .await
+        .unwrap();
+    h.set_deck_new_per_day("japanese", Some(1)).await.unwrap();
+
+    let due = h.get_due(None, Some("n5"), None).await.unwrap();
+
+    assert_eq!(prompts(&due), ["a", "d", "e"]);
+}
+
+#[tokio::test]
+async fn a_changed_cap_applies_to_the_rest_of_today() {
+    let h = Harness::new();
+    let ids = add(&h, "japanese", 10).await;
+    h.set_deck_new_per_day("japanese", Some(3)).await.unwrap();
+    for id in &ids[..3] {
+        h.review(*id, true).await.unwrap();
+    }
+    assert_eq!(h.list_decks().await.unwrap()[0].new_today, 0);
+
+    h.set_deck_new_per_day("japanese", Some(5)).await.unwrap();
+    let new = |due: Vec<Card>| {
+        prompts(&due)
+            .into_iter()
+            .filter(|p| !["japanese 1", "japanese 2", "japanese 3"].contains(p))
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let due = h.get_due(None, None, None).await.unwrap();
+    assert_eq!(new(due), ["japanese 4", "japanese 5"]);
+
+    h.set_deck_new_per_day("japanese", Some(2)).await.unwrap();
+    assert!(new(h.get_due(None, None, None).await.unwrap()).is_empty());
+    assert_eq!(h.list_decks().await.unwrap()[0].new_today, 0);
+}
+
+#[tokio::test]
+async fn an_empty_deck_name_or_a_negative_cap_is_rejected() {
+    let h = Harness::new();
+
+    let e = h.set_deck_new_per_day("  ", Some(1)).await.unwrap_err();
+    assert_eq!(e, "deck must not be empty");
+    let e = h
+        .set_deck_new_per_day("japanese", Some(-1))
+        .await
+        .unwrap_err();
+    assert_eq!(e, "new_per_day must be a non-negative integer or null");
+}
+
+#[tokio::test]
+async fn a_cap_survives_closing_and_reopening_the_database() {
+    let path = std::env::temp_dir().join(format!("fsrs-mcp-deck-cap-{}.db", std::process::id()));
+    let remove = || {
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+        }
+    };
+    remove();
+
+    let h = Harness::with_store(Store::open(&path).unwrap());
+    add(&h, "japanese", 3).await;
+    h.set_deck_new_per_day("japanese", Some(1)).await.unwrap();
+    drop(h);
+    let h = Harness::with_store(Store::open(&path).unwrap());
+
+    assert_eq!(
+        prompts(&h.get_due(None, None, None).await.unwrap()),
+        ["japanese 1"]
+    );
+    remove();
+}

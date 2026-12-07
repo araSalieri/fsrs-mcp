@@ -9,8 +9,8 @@ use fsrs_mcp::{
     config::Config,
     store::Store,
     tools::{
-        AddCardsParams, AddCardsResult, Card, DeckSummary, DeleteCardParams, GetDueParams, NewCard,
-        ReviewParams, ReviewResult, Tools, UpdateCardParams,
+        AddCardsParams, AddCardsResult, Card, DeckCap, DeckSummary, DeleteCardParams, GetDueParams,
+        NewCard, ReviewParams, ReviewResult, SetDeckNewPerDayParams, Tools, UpdateCardParams,
     },
 };
 use rmcp::{Json, handler::server::wrapper::Parameters};
@@ -94,6 +94,21 @@ impl Harness {
         self.tools
             .delete_card(Parameters(DeleteCardParams { card_id }))
             .await
+    }
+
+    pub async fn set_deck_new_per_day(
+        &self,
+        deck: &str,
+        new_per_day: Option<i64>,
+    ) -> Result<DeckCap, String> {
+        let params = SetDeckNewPerDayParams {
+            deck: deck.into(),
+            new_per_day,
+        };
+        self.tools
+            .set_deck_new_per_day(Parameters(params))
+            .await
+            .map(|Json(r)| r)
     }
 
     pub async fn list_decks(&self) -> Result<Vec<DeckSummary>, String> {
