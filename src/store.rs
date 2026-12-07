@@ -9,11 +9,20 @@ use crate::tools::{AddCardsResult, Card, DeckSummary, NewCard, UpdateCardParams}
 /// The `state` column value of a never reviewed card, bound to `:new` in queries.
 const NEW: i64 = State::New as i64;
 
-/// How many more new cards deck `c.deck` may introduce today: its own cap in `deck_settings`, else `:new_per_day`, minus its cards first reviewed (before-state New) since `:day_start`. Negative once over the cap.
-const LEFT_TODAY: &str =
-    "(COALESCE((SELECT new_per_day FROM deck_settings s WHERE s.deck = c.deck), :new_per_day)
-    - (SELECT COUNT(*) FROM review_log l JOIN cards i ON i.id = l.card_id
-    WHERE i.deck = c.deck AND l.state = :new AND l.reviewed_at >= :day_start))";
+/// The daily new-card cap deck `c.deck` uses: its own in `deck_settings`, else `:new_per_day`.
+macro_rules! cap {
+    () => {
+        "COALESCE((SELECT new_per_day FROM deck_settings s WHERE s.deck = c.deck), :new_per_day)"
+    };
+}
+
+/// How many more new cards deck `c.deck` may introduce today: its cap minus its cards first reviewed (before-state New) since `:day_start`. Negative once over the cap.
+const LEFT_TODAY: &str = concat!(
+    "(",
+    cap!(),
+    " - (SELECT COUNT(*) FROM review_log l JOIN cards i ON i.id = l.card_id
+    WHERE i.deck = c.deck AND l.state = :new AND l.reviewed_at >= :day_start))"
+);
 
 /// Schema steps, applied in order. `user_version` holds how many have run. Timestamps are UTC unix seconds. FSRS columns default to rs-fsrs's `Card::default()`, and state 0 is `State::New`.
 const MIGRATIONS: &[&str] = &[
@@ -265,8 +274,9 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(&format!(
             "SELECT deck, COUNT(*), SUM(state = :new), SUM(state != :new AND due <= :now),
-                MIN(SUM(state = :new), MAX(0, {LEFT_TODAY}))
-             FROM cards AS c GROUP BY deck ORDER BY deck"
+                {cap}, MIN(SUM(state = :new), MAX(0, {LEFT_TODAY}))
+             FROM cards AS c GROUP BY deck ORDER BY deck",
+            cap = cap!()
         ))?;
         let args = named_params! {
             ":now": now.timestamp(),
@@ -280,7 +290,8 @@ impl Store {
                 total: r.get(1)?,
                 new: r.get(2)?,
                 due: r.get(3)?,
-                new_today: r.get(4)?,
+                new_per_day: r.get(4)?,
+                new_today: r.get(5)?,
             })
         })?
         .collect()

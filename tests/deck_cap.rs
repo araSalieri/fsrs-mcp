@@ -4,7 +4,7 @@ use chrono::Duration;
 use common::{Harness, card, prompts};
 use fsrs_mcp::{
     store::Store,
-    tools::{Card, NewCard},
+    tools::{Card, DeckSummary, NewCard},
 };
 
 /// Adds cards "<deck> 1" to "<deck> n" and returns their ids.
@@ -155,4 +155,32 @@ async fn a_cap_survives_closing_and_reopening_the_database() {
         ["japanese 1"]
     );
     remove();
+}
+
+#[tokio::test]
+async fn list_decks_shows_the_cap_each_deck_uses() {
+    let h = Harness::new();
+    add(&h, "english", 3).await;
+    add(&h, "japanese", 3).await;
+    add(&h, "korean", 3).await;
+    h.set_deck_new_per_day("japanese", Some(2)).await.unwrap();
+    h.set_deck_new_per_day("korean", Some(0)).await.unwrap();
+    h.set_deck_new_per_day("french", Some(5)).await.unwrap();
+
+    let summary = |deck: &str, new_per_day, new_today| DeckSummary {
+        deck: deck.into(),
+        total: 3,
+        new: 3,
+        due: 0,
+        new_per_day,
+        new_today,
+    };
+    assert_eq!(
+        h.list_decks().await.unwrap(),
+        [
+            summary("english", 20, 3),
+            summary("japanese", 2, 2),
+            summary("korean", 0, 0),
+        ]
+    );
 }

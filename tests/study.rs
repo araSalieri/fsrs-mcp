@@ -236,6 +236,7 @@ async fn list_decks_counts_reviews_due_now() {
                 total: 3,
                 new: 1,
                 due: 1,
+                new_per_day: 20,
                 new_today: 1
             },
             DeckSummary {
@@ -243,6 +244,7 @@ async fn list_decks_counts_reviews_due_now() {
                 total: 1,
                 new: 1,
                 due: 0,
+                new_per_day: 20,
                 new_today: 1
             },
         ]
