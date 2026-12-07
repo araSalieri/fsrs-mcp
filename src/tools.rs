@@ -316,7 +316,7 @@ The deck does not need any cards yet. Takes effect right away, counting new card
             .new_per_day
             .map(u32::try_from)
             .transpose()
-            .map_err(|_| "new_per_day must be a non-negative integer or null")?;
+            .map_err(|_| "new_per_day must be between 0 and 4294967295, or null")?;
         self.store
             .set_deck_new_per_day(&deck, own)
             .map_err(|e| e.to_string())?;

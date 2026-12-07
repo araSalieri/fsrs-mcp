@@ -122,7 +122,7 @@ async fn a_changed_cap_applies_to_the_rest_of_today() {
 }
 
 #[tokio::test]
-async fn an_empty_deck_name_or_a_negative_cap_is_rejected() {
+async fn an_empty_deck_name_or_an_out_of_range_cap_is_rejected() {
     let h = Harness::new();
 
     let e = h.set_deck_new_per_day("  ", Some(1)).await.unwrap_err();
@@ -131,7 +131,12 @@ async fn an_empty_deck_name_or_a_negative_cap_is_rejected() {
         .set_deck_new_per_day("japanese", Some(-1))
         .await
         .unwrap_err();
-    assert_eq!(e, "new_per_day must be a non-negative integer or null");
+    assert_eq!(e, "new_per_day must be between 0 and 4294967295, or null");
+    let e = h
+        .set_deck_new_per_day("japanese", Some(u32::MAX as i64 + 1))
+        .await
+        .unwrap_err();
+    assert_eq!(e, "new_per_day must be between 0 and 4294967295, or null");
 }
 
 #[tokio::test]
