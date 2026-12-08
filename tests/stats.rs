@@ -132,7 +132,7 @@ fn rows(s: &StatsResult) -> Vec<(&str, i64, Option<f64>)> {
 
 /// The total's Beginner count and cards due today.
 fn beginners_and_due_today(s: &StatsResult) -> (i64, i64) {
-    (s.total.stages[&Stage::Beginner], s.total.forecast[0])
+    (s.total.stages.beginner, s.total.forecast[0])
 }
 
 #[tokio::test]

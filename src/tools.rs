@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use chrono::{DateTime, Days, NaiveDate, SecondsFormat, TimeDelta, Utc};
 use rmcp::{
@@ -44,15 +44,12 @@ Returns when the card is next due, the interval until then, the accepted answers
     quiz_rules!()
 );
 
-const GET_STATS: &str = "Show how the learner is doing. Call it when they ask about their progress, e.g. \"how am I doing?\". \
-Returns one row per deck with a card matching the filters, and a total over those rows. \
-`reviews` counts every Review in the last `days` local days (default 30, 1 means today only), including Reviews of Learning Cards. \
-`retention` is the share of passed Reviews among Reviews of cards past learning, in the same days; null when there were none. \
-Compare it with the desired retention setting FSRS schedules for (0.9 by default): well below it means the cards are too hard or the target is too high, \
+const GET_STATS: &str = "Show how the learner is doing, per deck and in total: Reviews and Retention over the last `days` local days, \
+cards in each SRS Stage, reviews due on each of the next 7 days, and Struggling Cards (3 or more Lapses). \
+Call it when the learner asks about their progress, e.g. \"how am I doing?\". \
+Compare `retention` with the desired retention setting FSRS schedules for: well below it means the cards are too hard or the target is too high, \
 and a few Reviews say little. \
-`stages` counts cards in each SRS Stage now, and `forecast` counts cards due on each of the next 7 local days, today first, overdue cards in today, New cards left out; `days` doesn't change either. \
-`struggling` lists up to 10 Struggling Cards (3 or more Lapses over all time, so `days` does not apply), most Lapses first, to help the learner rewrite or drill them. \
-Filter by deck or tag to narrow the stats.";
+Help the learner rewrite or drill the `struggling` cards. Filter by deck or tag to narrow the stats.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct NewCard {
@@ -160,15 +157,6 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub const ALL: [Self; 6] = [
-        Self::New,
-        Self::Beginner,
-        Self::Adept,
-        Self::Seasoned,
-        Self::Expert,
-        Self::Master,
-    ];
-
     /// The stage of a card in FSRS `state` with an interval of `scheduled_days`.
     pub fn of(state: State, scheduled_days: i64) -> Self {
         match (state, scheduled_days) {
@@ -235,15 +223,15 @@ pub struct GetStatsParams {
     pub tag: Option<String>,
 }
 
-/// Stats over the chosen days, for one deck or the total.
+/// Stats for one deck or the total. Only `reviews` and `retention` depend on `days`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Stats {
     /// Every Review, including Reviews of Learning Cards.
     pub reviews: i64,
     /// Passed Reviews divided by Reviews of cards past learning. Null when there were none.
     pub retention: Option<f64>,
-    /// How many cards are in each SRS Stage now, whatever `days` is.
-    pub stages: BTreeMap<Stage, i64>,
+    /// Cards in each SRS Stage now.
+    pub stages: StageCounts,
     /// Cards due on each of the next 7 local days, today first. Today includes overdue cards. New cards are left out.
     pub forecast: [i64; 7],
     #[serde(skip)]
@@ -257,10 +245,18 @@ impl Stats {
         Self {
             reviews,
             retention: (past_learning > 0).then(|| passed as f64 / past_learning as f64),
-            stages: Stage::ALL.map(|s| (s, 0)).into(),
+            stages: StageCounts::default(),
             forecast: [0; 7],
             passed,
             past_learning,
+        }
+    }
+
+    /// Counts one card in SRS Stage `stage`, and on forecast day `due_day` if any.
+    pub(crate) fn add_card(&mut self, stage: Stage, due_day: Option<usize>) {
+        *self.stages.get_mut(stage) += 1;
+        if let Some(day) = due_day {
+            self.forecast[day] += 1;
         }
     }
 }
@@ -273,9 +269,12 @@ impl<'a> std::iter::Sum<&'a Stats> for Stats {
             t.reviews += s.reviews;
             t.passed += s.passed;
             t.past_learning += s.past_learning;
-            for (stage, n) in &s.stages {
-                *t.stages.entry(*stage).or_default() += n;
-            }
+            t.stages.new += s.stages.new;
+            t.stages.beginner += s.stages.beginner;
+            t.stages.adept += s.stages.adept;
+            t.stages.seasoned += s.stages.seasoned;
+            t.stages.expert += s.stages.expert;
+            t.stages.master += s.stages.master;
             for (day, n) in t.forecast.iter_mut().zip(s.forecast) {
                 *day += n;
             }
@@ -284,6 +283,29 @@ impl<'a> std::iter::Sum<&'a Stats> for Stats {
             stages: t.stages,
             forecast: t.forecast,
             ..Self::new(t.reviews, t.passed, t.past_learning)
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct StageCounts {
+    pub new: i64,
+    pub beginner: i64,
+    pub adept: i64,
+    pub seasoned: i64,
+    pub expert: i64,
+    pub master: i64,
+}
+
+impl StageCounts {
+    fn get_mut(&mut self, stage: Stage) -> &mut i64 {
+        match stage {
+            Stage::New => &mut self.new,
+            Stage::Beginner => &mut self.beginner,
+            Stage::Adept => &mut self.adept,
+            Stage::Seasoned => &mut self.seasoned,
+            Stage::Expert => &mut self.expert,
+            Stage::Master => &mut self.master,
         }
     }
 }
@@ -301,17 +323,16 @@ pub struct StatsResult {
     pub decks: Vec<DeckStats>,
     /// Summed over `decks`.
     pub total: Stats,
-    /// Up to 10 Struggling Cards matching the filters, most Lapses first, over all time.
+    /// Up to 10 Struggling Cards matching the filters, most Lapses first.
     pub struggling: Vec<StrugglingCard>,
 }
 
-/// A Card with 3 or more Lapses.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct StrugglingCard {
     pub id: i64,
     pub deck: String,
     pub prompt: String,
-    /// Times the learner forgot it after it was past learning, over all time.
+    /// Lapses over all time.
     pub lapses: i64,
 }
 
