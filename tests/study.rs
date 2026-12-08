@@ -5,7 +5,7 @@ use common::{Harness, card, config, prompts};
 use fsrs_mcp::{
     config::Config,
     store::Store,
-    tools::{DeckSummary, Outcome, Tools},
+    tools::{DeckSummary, Outcome, Stage, Tools},
 };
 
 fn due(r: &fsrs_mcp::tools::ReviewResult) -> DateTime<Utc> {
@@ -272,4 +272,49 @@ fn get_due_is_read_only_and_both_quiz_tools_carry_the_quiz_rules() {
             assert!(d.contains(rule), "{} lacks {rule:?}", tool.name);
         }
     }
+}
+
+#[tokio::test]
+async fn due_cards_carry_their_srs_stage() {
+    let h = Harness::new();
+    let r = h
+        .add_cards(
+            "kanji",
+            vec![card("日", &["sun"]), card("山", &["mountain"])],
+        )
+        .await
+        .unwrap();
+    let learning = h.review(r.created[0], true).await.unwrap();
+    h.advance(due(&learning) - h.now());
+
+    let cards = h.get_due(None, None, None).await.unwrap();
+
+    let stages: Vec<_> = cards
+        .iter()
+        .map(|c| serde_json::to_value(c.stage).unwrap())
+        .collect();
+    assert_eq!(prompts(&cards), vec!["日", "山"]);
+    assert_eq!(stages, ["beginner", "new"]);
+}
+
+#[tokio::test]
+async fn review_returns_the_srs_stage_which_climbs_on_passes_and_drops_on_a_fail() {
+    let h = Harness::new();
+    let id = one_card(&h).await;
+
+    let mut stages = vec![];
+    for _ in 0..8 {
+        let r = h.review(id, true).await.unwrap();
+        h.advance(due(&r) - h.now());
+        stages.push(r.stage);
+    }
+    let failed = h.review(id, false).await.unwrap();
+
+    assert!(stages.is_sorted(), "{stages:?}");
+    assert_eq!(
+        stages[..3],
+        [Stage::Beginner, Stage::Adept, Stage::Seasoned]
+    );
+    assert_eq!(stages.last(), Some(&Stage::Master), "{stages:?}");
+    assert_eq!(serde_json::to_value(failed.stage).unwrap(), "beginner");
 }

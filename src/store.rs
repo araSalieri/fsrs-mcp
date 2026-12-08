@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
-use crate::tools::{AddCardsResult, Card, DeckSummary, NewCard, UpdateCardParams};
+use crate::tools::{AddCardsResult, Card, DeckSummary, NewCard, Stage, UpdateCardParams};
 
 /// The `state` column value of a never reviewed card, bound to `:new` in queries.
 const NEW: i64 = State::New as i64;
@@ -135,7 +135,7 @@ impl Store {
         conn.query_row(
             "UPDATE cards SET prompt = COALESCE(?2, prompt), answers = COALESCE(?3, answers),
              tags = COALESCE(?4, tags) WHERE id = ?1
-             RETURNING id, deck, prompt, answers, tags",
+             RETURNING id, deck, prompt, answers, tags, state, scheduled_days",
             params![
                 p.card_id,
                 p.prompt,
@@ -183,7 +183,7 @@ impl Store {
     ) -> rusqlite::Result<Vec<Card>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(&format!(
-            "SELECT id, deck, prompt, answers, tags FROM (
+            "SELECT id, deck, prompt, answers, tags, state, scheduled_days FROM (
                 SELECT *, ROW_NUMBER() OVER (PARTITION BY deck, state ORDER BY created_at, id) AS n
                 FROM cards
                 WHERE (state = :new OR due <= :now)
@@ -302,7 +302,7 @@ fn json(v: &[String]) -> String {
     serde_json::to_string(v).unwrap()
 }
 
-/// Reads the first five columns as `id, deck, prompt, answers, tags`.
+/// Reads the first seven columns as `id, deck, prompt, answers, tags, state, scheduled_days`.
 fn card(r: &Row) -> rusqlite::Result<Card> {
     Ok(Card {
         id: r.get(0)?,
@@ -310,6 +310,7 @@ fn card(r: &Row) -> rusqlite::Result<Card> {
         prompt: r.get(2)?,
         answers: from_json(&r.get::<_, String>(3)?),
         tags: from_json(&r.get::<_, String>(4)?),
+        stage: Stage::of(state(r.get(5)?), r.get(6)?),
     })
 }
 
@@ -324,14 +325,19 @@ fn fsrs_card(r: &Row) -> rusqlite::Result<FsrsCard> {
         scheduled_days: r.get(4)?,
         reps: r.get(5)?,
         lapses: r.get(6)?,
-        state: match r.get::<_, i64>(7)? {
-            NEW => State::New,
-            1 => State::Learning,
-            2 => State::Review,
-            _ => State::Relearning,
-        },
+        state: state(r.get(7)?),
         last_review: time(8)?,
     })
+}
+
+/// The rs-fsrs state stored as `v` in a `state` column.
+fn state(v: i64) -> State {
+    match v {
+        NEW => State::New,
+        1 => State::Learning,
+        2 => State::Review,
+        _ => State::Relearning,
+    }
 }
 
 // Only this module writes these columns, always from `json`.
