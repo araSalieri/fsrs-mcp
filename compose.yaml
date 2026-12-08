@@ -2,7 +2,14 @@ services:
   fsrs-mcp:
     image: ghcr.io/arasalieri/fsrs-mcp:latest
     build: .
-    env_file: .env
+    # Values come from .env or the shell when set, else the default after :-
+    environment:
+      FSRS_TOKEN: ${FSRS_TOKEN:?set FSRS_TOKEN, e.g. openssl rand -hex 32}
+      DESIRED_RETENTION: ${DESIRED_RETENTION:-0.9}
+      NEW_PER_DAY: ${NEW_PER_DAY:-20}
+      TZ: ${TZ:-UTC}
+      DB_PATH: /data/fsrs.db
+      LISTEN_ADDR: 0.0.0.0:8080
     ports:
       # Set PUBLISH in .env to bind a single address, e.g. your Tailscale IP: 100.x.y.z:8080
       - "${PUBLISH:-8080}:8080"
