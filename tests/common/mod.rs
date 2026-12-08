@@ -10,10 +10,16 @@ use fsrs_mcp::{
     store::Store,
     tools::{
         AddCardsParams, AddCardsResult, Card, DeckCap, DeckSummary, DeleteCardParams, GetDueParams,
-        NewCard, ReviewParams, ReviewResult, SetDeckNewPerDayParams, Tools, UpdateCardParams,
+        GetStatsParams, NewCard, ReviewParams, ReviewResult, SetDeckNewPerDayParams, StatsResult,
+        Tools, UpdateCardParams,
     },
 };
 use rmcp::{Json, handler::server::wrapper::Parameters};
+
+/// When review result `r` says the card is next due.
+pub fn due(r: &ReviewResult) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(&r.due).unwrap().into()
+}
 
 /// Tools over an in-memory store, with a clock the test controls.
 pub struct Harness {
@@ -107,6 +113,23 @@ impl Harness {
         };
         self.tools
             .set_deck_new_per_day(Parameters(params))
+            .await
+            .map(|Json(r)| r)
+    }
+
+    pub async fn get_stats(
+        &self,
+        days: Option<i64>,
+        deck: Option<&str>,
+        tag: Option<&str>,
+    ) -> Result<StatsResult, String> {
+        let params = GetStatsParams {
+            days,
+            deck: deck.map(Into::into),
+            tag: tag.map(Into::into),
+        };
+        self.tools
+            .get_stats(Parameters(params))
             .await
             .map(|Json(r)| r)
     }

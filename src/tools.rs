@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use chrono::{DateTime, Days, NaiveDate, SecondsFormat, TimeDelta, Utc};
 use rmcp::{
     Json, ServerHandler, handler::server::wrapper::Parameters, tool, tool_handler, tool_router,
 };
-use rs_fsrs::{FSRS, Rating};
+use rs_fsrs::{FSRS, Rating, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +32,7 @@ Then call `review` with the result, and show the user the accepted answers."
 const GET_DUE: &str = concat!(
     "Get the cards to quiz now: reviews that are due, oldest first, then new cards in the order they were added. \
 Each deck introduces only a few new cards per day, under its own cap (see `list_decks`, change it with `set_deck_new_per_day`); when none come back, the learner is done for today. \
-Each card has its id, deck, prompt, accepted answers and tags. The answers are for grading only, never show them before the user answers. \
+Each card has its id, deck, prompt, accepted answers, tags and SRS Stage (new, beginner, adept, seasoned, expert, master). The answers are for grading only, never show them before the user answers. \
 Filter by deck or tag for a focused session. `limit` defaults to 10, at most 100. ",
     quiz_rules!()
 );
@@ -40,9 +40,16 @@ Filter by deck or tag for a focused session. `limit` defaults to 10, at most 100
 const REVIEW: &str = concat!(
     "Record the user's answer to a card as pass or fail, and schedule its next review. \
 Pass only if the answer is correct under the quiz rules, otherwise fail. \
-Returns when the card is next due, the interval until then, and the accepted answers to show the user. ",
+Returns when the card is next due, the interval until then, the accepted answers to show the user, and the card's SRS Stage after this review, e.g. to tell the learner it is now adept. ",
     quiz_rules!()
 );
+
+const GET_STATS: &str = "Show how the learner is doing, per deck and in total: Reviews and Retention over the last `days` local days, \
+cards in each SRS Stage, reviews due on each of the next 7 days, and Struggling Cards (3 or more Lapses). \
+Call it when the learner asks about their progress, e.g. \"how am I doing?\". \
+Compare `retention` with the desired retention setting FSRS schedules for: well below it means the cards are too hard or the target is too high, \
+and a few Reviews say little. \
+Help the learner rewrite or drill the `struggling` cards. Filter by deck or tag to narrow the stats.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct NewCard {
@@ -120,7 +127,7 @@ pub struct DeleteCardParams {
     pub card_id: i64,
 }
 
-/// A card's content, without its schedule.
+/// A card's content and SRS Stage, without its schedule.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Card {
     pub id: i64,
@@ -128,6 +135,39 @@ pub struct Card {
     pub prompt: String,
     pub answers: Vec<String>,
     pub tags: Vec<String>,
+    pub stage: Stage,
+}
+
+/// How far along a card is, read from its current interval. A label only: FSRS decides when the card comes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    /// Never reviewed.
+    New,
+    /// Learning or relearning, or an interval under 2 days.
+    Beginner,
+    /// 2 to 13 days.
+    Adept,
+    /// 14 to 119 days.
+    Seasoned,
+    /// 120 to 179 days.
+    Expert,
+    /// 180 days or more.
+    Master,
+}
+
+impl Stage {
+    /// The stage of a card in FSRS `state` with an interval of `scheduled_days`.
+    pub fn of(state: State, scheduled_days: i64) -> Self {
+        match (state, scheduled_days) {
+            (State::New, _) => Self::New,
+            (State::Learning | State::Relearning, _) | (_, ..2) => Self::Beginner,
+            (_, 2..14) => Self::Adept,
+            (_, 14..120) => Self::Seasoned,
+            (_, 120..180) => Self::Expert,
+            _ => Self::Master,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -169,6 +209,131 @@ pub struct ReviewResult {
     pub interval: String,
     /// Show these to the user now.
     pub answers: Vec<String>,
+    /// The card's SRS Stage after this review.
+    pub stage: Stage,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetStatsParams {
+    /// How many local days back to count, today included. Default 30, at least 1.
+    pub days: Option<i64>,
+    /// Only this deck.
+    pub deck: Option<String>,
+    /// Only cards with this tag.
+    pub tag: Option<String>,
+}
+
+/// Stats for one deck or the total. Only `reviews` and `retention` depend on `days`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Stats {
+    /// Every Review, including Reviews of Learning Cards.
+    pub reviews: i64,
+    /// Passed Reviews divided by Reviews of cards past learning. Null when there were none.
+    pub retention: Option<f64>,
+    /// Cards in each SRS Stage now.
+    pub stages: StageCounts,
+    /// Cards due on each of the next 7 local days, today first. Today includes overdue cards. New cards are left out.
+    pub forecast: [i64; 7],
+    #[serde(skip)]
+    passed: i64,
+    #[serde(skip)]
+    past_learning: i64,
+}
+
+impl Stats {
+    pub(crate) fn new(reviews: i64, passed: i64, past_learning: i64) -> Self {
+        Self {
+            reviews,
+            retention: (past_learning > 0).then(|| passed as f64 / past_learning as f64),
+            stages: StageCounts::default(),
+            forecast: [0; 7],
+            passed,
+            past_learning,
+        }
+    }
+
+    /// Counts one card in SRS Stage `stage`, and on forecast day `due_day` if any.
+    pub(crate) fn add_card(&mut self, stage: Stage, due_day: Option<usize>) {
+        *self.stages.get_mut(stage) += 1;
+        if let Some(day) = due_day {
+            self.forecast[day] += 1;
+        }
+    }
+}
+
+impl<'a> std::iter::Sum<&'a Stats> for Stats {
+    /// Sums the counts and recomputes `retention` from them, not averaging it.
+    fn sum<I: Iterator<Item = &'a Stats>>(iter: I) -> Self {
+        let mut t = Self::new(0, 0, 0);
+        for s in iter {
+            t.reviews += s.reviews;
+            t.passed += s.passed;
+            t.past_learning += s.past_learning;
+            t.stages.new += s.stages.new;
+            t.stages.beginner += s.stages.beginner;
+            t.stages.adept += s.stages.adept;
+            t.stages.seasoned += s.stages.seasoned;
+            t.stages.expert += s.stages.expert;
+            t.stages.master += s.stages.master;
+            for (day, n) in t.forecast.iter_mut().zip(s.forecast) {
+                *day += n;
+            }
+        }
+        Self {
+            stages: t.stages,
+            forecast: t.forecast,
+            ..Self::new(t.reviews, t.passed, t.past_learning)
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct StageCounts {
+    pub new: i64,
+    pub beginner: i64,
+    pub adept: i64,
+    pub seasoned: i64,
+    pub expert: i64,
+    pub master: i64,
+}
+
+impl StageCounts {
+    fn get_mut(&mut self, stage: Stage) -> &mut i64 {
+        match stage {
+            Stage::New => &mut self.new,
+            Stage::Beginner => &mut self.beginner,
+            Stage::Adept => &mut self.adept,
+            Stage::Seasoned => &mut self.seasoned,
+            Stage::Expert => &mut self.expert,
+            Stage::Master => &mut self.master,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DeckStats {
+    pub deck: String,
+    #[serde(flatten)]
+    pub stats: Stats,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct StatsResult {
+    /// One row per deck with a card matching the filters, sorted by name.
+    pub decks: Vec<DeckStats>,
+    /// Summed over `decks`.
+    pub total: Stats,
+    /// Up to 10 Struggling Cards matching the filters, most Lapses first.
+    pub struggling: Vec<StrugglingCard>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct StrugglingCard {
+    pub id: i64,
+    pub deck: String,
+    pub prompt: String,
+    /// Lapses over all time.
+    pub lapses: i64,
 }
 
 /// The MCP tool handler. `clock` gives "now", so tests can control time.
@@ -216,7 +381,7 @@ impl Tools {
         let cards = self
             .store
             .due_cards(
-                p.deck.as_deref(),
+                deck_filter(p.deck.as_deref()),
                 p.tag.as_deref(),
                 limit,
                 now,
@@ -248,6 +413,7 @@ impl Tools {
             due: card.due.to_rfc3339_opts(SecondsFormat::Secs, true),
             interval: interval_text(card.due - now),
             answers,
+            stage: Stage::of(card.state, card.scheduled_days),
         }))
     }
 
@@ -335,17 +501,65 @@ Change a deck's cap with `set_deck_new_per_day`.",
             .map_err(|e| e.to_string())?;
         Ok(Json(Decks { decks }))
     }
+
+    #[tool(description = GET_STATS, annotations(read_only_hint = true))]
+    pub async fn get_stats(
+        &self,
+        Parameters(p): Parameters<GetStatsParams>,
+    ) -> Result<Json<StatsResult>, String> {
+        let days = p.days.unwrap_or(30);
+        if days < 1 {
+            return Err(format!("days must be at least 1, got {days}"));
+        }
+        let now = (self.clock)();
+        let today = self.today(now);
+        let first_day = today.checked_sub_days(Days::new(days as u64 - 1));
+        // More days than the calendar holds means all time.
+        let since = first_day
+            .and_then(|d| self.local_midnight(d))
+            .unwrap_or(DateTime::<Utc>::MIN_UTC);
+        let day_ends = std::array::from_fn(|i| {
+            today
+                .checked_add_days(Days::new(i as u64 + 1))
+                .and_then(|d| self.local_midnight(d))
+                .unwrap_or(DateTime::<Utc>::MAX_UTC)
+        });
+        let (deck, tag) = (deck_filter(p.deck.as_deref()), p.tag.as_deref());
+        let decks = self
+            .store
+            .stats(deck, tag, since, day_ends)
+            .map_err(|e| e.to_string())?;
+        let struggling = self
+            .store
+            .struggling(deck, tag)
+            .map_err(|e| e.to_string())?;
+        let total = decks.iter().map(|d| &d.stats).sum();
+        Ok(Json(StatsResult {
+            decks,
+            total,
+            struggling,
+        }))
+    }
 }
 
 impl Tools {
+    /// The local date in `TZ` at `now`.
+    fn today(&self, now: DateTime<Utc>) -> NaiveDate {
+        now.with_timezone(&self.config.tz).date_naive()
+    }
+
     /// The latest local midnight in `TZ`, as UTC.
     fn day_start(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        self.local_midnight(self.today(now)).unwrap_or(now)
+    }
+
+    /// When local day `day` starts in `TZ`, as UTC.
+    fn local_midnight(&self, day: NaiveDate) -> Option<DateTime<Utc>> {
         let tz = self.config.tz;
-        let day = now.with_timezone(&tz).date_naive();
         // A DST gap can skip midnight; the day then starts at the first whole hour that exists.
         (0..24)
             .find_map(|h| day.and_hms_opt(h, 0, 0)?.and_local_timezone(tz).earliest())
-            .map_or(now, |t| t.with_timezone(&Utc))
+            .map(|t| t.with_timezone(&Utc))
     }
 }
 
@@ -356,6 +570,11 @@ fn clean_deck(deck: &mut String) -> Result<(), &'static str> {
         return Err("deck must not be empty");
     }
     Ok(())
+}
+
+/// A `deck` filter, trimmed as `clean_deck` trims stored deck names.
+fn deck_filter(deck: Option<&str>) -> Option<&str> {
+    deck.map(str::trim)
 }
 
 /// Trims a prompt in place and rejects an empty one.

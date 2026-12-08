@@ -4,10 +4,22 @@ use chrono::{DateTime, Utc};
 use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
-use crate::tools::{AddCardsResult, Card, DeckSummary, NewCard, UpdateCardParams};
+use crate::tools::{
+    AddCardsResult, Card, DeckStats, DeckSummary, NewCard, Stage, Stats, StrugglingCard,
+    UpdateCardParams,
+};
 
 /// The `state` column value of a never reviewed card, bound to `:new` in queries.
-const NEW: i64 = State::New as i64;
+const STATE_NEW: i64 = State::New as i64;
+const STATE_LEARNING: i64 = State::Learning as i64;
+/// The `state` column value of a card past learning.
+const STATE_REVIEW: i64 = State::Review as i64;
+/// The `rating` column value of a failed review.
+const RATING_AGAIN: i64 = Rating::Again as i64;
+/// A Struggling Card has at least this many Lapses.
+const STRUGGLING_LAPSES: i64 = 3;
+/// `get_stats` lists at most this many Struggling Cards.
+const STRUGGLING_MAX: i64 = 10;
 
 /// The daily new-card cap deck `c.deck` uses: its own in `deck_settings`, else `:new_per_day`.
 macro_rules! cap {
@@ -135,7 +147,7 @@ impl Store {
         conn.query_row(
             "UPDATE cards SET prompt = COALESCE(?2, prompt), answers = COALESCE(?3, answers),
              tags = COALESCE(?4, tags) WHERE id = ?1
-             RETURNING id, deck, prompt, answers, tags",
+             RETURNING id, deck, prompt, answers, tags, state, scheduled_days",
             params![
                 p.card_id,
                 p.prompt,
@@ -183,7 +195,7 @@ impl Store {
     ) -> rusqlite::Result<Vec<Card>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(&format!(
-            "SELECT id, deck, prompt, answers, tags FROM (
+            "SELECT id, deck, prompt, answers, tags, state, scheduled_days FROM (
                 SELECT *, ROW_NUMBER() OVER (PARTITION BY deck, state ORDER BY created_at, id) AS n
                 FROM cards
                 WHERE (state = :new OR due <= :now)
@@ -201,7 +213,7 @@ impl Store {
             ":now": now.timestamp(),
             ":day_start": day_start.timestamp(),
             ":new_per_day": new_per_day,
-            ":new": NEW,
+            ":new": STATE_NEW,
         };
         stmt.query_map(args, card)?.collect()
     }
@@ -282,7 +294,7 @@ impl Store {
             ":now": now.timestamp(),
             ":day_start": day_start.timestamp(),
             ":new_per_day": new_per_day,
-            ":new": NEW,
+            ":new": STATE_NEW,
         };
         stmt.query_map(args, |r| {
             Ok(DeckSummary {
@@ -296,13 +308,97 @@ impl Store {
         })?
         .collect()
     }
+
+    /// Stats per deck with a card in `deck` or with `tag`, over reviews since `since`, sorted by deck. Forecast day `i` ends at `day_ends[i]`.
+    pub fn stats(
+        &self,
+        deck: Option<&str>,
+        tag: Option<&str>,
+        since: DateTime<Utc>,
+        day_ends: [DateTime<Utc>; 7],
+    ) -> rusqlite::Result<Vec<DeckStats>> {
+        let conn = self.conn.lock().unwrap();
+        // One row per card; the decks are summed below.
+        let mut stmt = conn.prepare(
+            "SELECT c.deck, COALESCE(l.reviews, 0), COALESCE(l.passed, 0),
+                COALESCE(l.past_learning, 0), c.state, c.scheduled_days, c.due
+             FROM cards c LEFT JOIN (
+                SELECT card_id, COUNT(*) AS reviews,
+                    SUM(state = :review AND rating != :again) AS passed,
+                    SUM(state = :review) AS past_learning
+                FROM review_log WHERE reviewed_at >= :since GROUP BY card_id
+             ) l ON l.card_id = c.id
+             WHERE (:deck IS NULL OR c.deck = :deck)
+               AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(c.tags) WHERE value = :tag))
+             ORDER BY c.deck",
+        )?;
+        let args = named_params! {
+            ":deck": deck,
+            ":tag": tag,
+            ":since": since.timestamp(),
+            ":review": STATE_REVIEW,
+            ":again": RATING_AGAIN,
+        };
+        let cards = stmt
+            .query_map(args, |r| {
+                let mut s = Stats::new(r.get(1)?, r.get(2)?, r.get(3)?);
+                let fsrs_state = state(r.get(4)?);
+                let due: i64 = r.get(6)?;
+                // Overdue cards fall in day 0, as it ends first.
+                let due_day = day_ends.iter().position(|end| due < end.timestamp());
+                s.add_card(
+                    Stage::of(fsrs_state, r.get(5)?),
+                    due_day.filter(|_| fsrs_state != State::New),
+                );
+                Ok((r.get::<_, String>(0)?, s))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(cards
+            .chunk_by(|a, b| a.0 == b.0)
+            .map(|deck| DeckStats {
+                deck: deck[0].0.clone(),
+                stats: deck.iter().map(|(_, s)| s).sum(),
+            })
+            .collect())
+    }
+
+    /// Up to `STRUGGLING_MAX` Struggling Cards in `deck` or with `tag`, most Lapses first, then by id.
+    pub fn struggling(
+        &self,
+        deck: Option<&str>,
+        tag: Option<&str>,
+    ) -> rusqlite::Result<Vec<StrugglingCard>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, deck, prompt, lapses FROM cards
+             WHERE lapses >= :min_lapses
+               AND (:deck IS NULL OR deck = :deck)
+               AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(tags) WHERE value = :tag))
+             ORDER BY lapses DESC, id LIMIT :max",
+        )?;
+        let args = named_params! {
+            ":deck": deck,
+            ":tag": tag,
+            ":min_lapses": STRUGGLING_LAPSES,
+            ":max": STRUGGLING_MAX,
+        };
+        stmt.query_map(args, |r| {
+            Ok(StrugglingCard {
+                id: r.get(0)?,
+                deck: r.get(1)?,
+                prompt: r.get(2)?,
+                lapses: r.get(3)?,
+            })
+        })?
+        .collect()
+    }
 }
 
 fn json(v: &[String]) -> String {
     serde_json::to_string(v).unwrap()
 }
 
-/// Reads the first five columns as `id, deck, prompt, answers, tags`.
+/// Reads the first seven columns as `id, deck, prompt, answers, tags, state, scheduled_days`.
 fn card(r: &Row) -> rusqlite::Result<Card> {
     Ok(Card {
         id: r.get(0)?,
@@ -310,6 +406,7 @@ fn card(r: &Row) -> rusqlite::Result<Card> {
         prompt: r.get(2)?,
         answers: from_json(&r.get::<_, String>(3)?),
         tags: from_json(&r.get::<_, String>(4)?),
+        stage: Stage::of(state(r.get(5)?), r.get(6)?),
     })
 }
 
@@ -324,14 +421,19 @@ fn fsrs_card(r: &Row) -> rusqlite::Result<FsrsCard> {
         scheduled_days: r.get(4)?,
         reps: r.get(5)?,
         lapses: r.get(6)?,
-        state: match r.get::<_, i64>(7)? {
-            NEW => State::New,
-            1 => State::Learning,
-            2 => State::Review,
-            _ => State::Relearning,
-        },
+        state: state(r.get(7)?),
         last_review: time(8)?,
     })
+}
+
+/// The rs-fsrs state stored as `v` in a `state` column.
+fn state(v: i64) -> State {
+    match v {
+        STATE_NEW => State::New,
+        STATE_LEARNING => State::Learning,
+        STATE_REVIEW => State::Review,
+        _ => State::Relearning,
+    }
 }
 
 // Only this module writes these columns, always from `json`.
