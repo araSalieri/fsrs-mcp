@@ -4,7 +4,7 @@ use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use rmcp::{
     Json, ServerHandler, handler::server::wrapper::Parameters, tool, tool_handler, tool_router,
 };
-use rs_fsrs::{FSRS, Rating};
+use rs_fsrs::{FSRS, Rating, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +32,7 @@ Then call `review` with the result, and show the user the accepted answers."
 const GET_DUE: &str = concat!(
     "Get the cards to quiz now: reviews that are due, oldest first, then new cards in the order they were added. \
 Each deck introduces only a few new cards per day, under its own cap (see `list_decks`, change it with `set_deck_new_per_day`); when none come back, the learner is done for today. \
-Each card has its id, deck, prompt, accepted answers and tags. The answers are for grading only, never show them before the user answers. \
+Each card has its id, deck, prompt, accepted answers, tags and SRS Stage (new, beginner, adept, seasoned, expert, master). The answers are for grading only, never show them before the user answers. \
 Filter by deck or tag for a focused session. `limit` defaults to 10, at most 100. ",
     quiz_rules!()
 );
@@ -40,7 +40,7 @@ Filter by deck or tag for a focused session. `limit` defaults to 10, at most 100
 const REVIEW: &str = concat!(
     "Record the user's answer to a card as pass or fail, and schedule its next review. \
 Pass only if the answer is correct under the quiz rules, otherwise fail. \
-Returns when the card is next due, the interval until then, and the accepted answers to show the user. ",
+Returns when the card is next due, the interval until then, the accepted answers to show the user, and the card's SRS Stage after this review, e.g. to tell the learner it is now adept. ",
     quiz_rules!()
 );
 
@@ -120,7 +120,7 @@ pub struct DeleteCardParams {
     pub card_id: i64,
 }
 
-/// A card's content, without its schedule.
+/// A card's content and SRS Stage, without its schedule.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Card {
     pub id: i64,
@@ -128,6 +128,39 @@ pub struct Card {
     pub prompt: String,
     pub answers: Vec<String>,
     pub tags: Vec<String>,
+    pub stage: Stage,
+}
+
+/// How far along a card is, read from its current interval. A label only: FSRS decides when the card comes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    /// Never reviewed.
+    New,
+    /// Learning or relearning, or an interval under 2 days.
+    Beginner,
+    /// 2 to 13 days.
+    Adept,
+    /// 14 to 119 days.
+    Seasoned,
+    /// 120 to 179 days.
+    Expert,
+    /// 180 days or more.
+    Master,
+}
+
+impl Stage {
+    /// The stage of a card in FSRS `state` with an interval of `scheduled_days`.
+    pub fn of(state: State, scheduled_days: i64) -> Self {
+        match (state, scheduled_days) {
+            (State::New, _) => Self::New,
+            (State::Learning | State::Relearning, _) | (_, ..2) => Self::Beginner,
+            (_, 2..14) => Self::Adept,
+            (_, 14..120) => Self::Seasoned,
+            (_, 120..180) => Self::Expert,
+            _ => Self::Master,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -169,6 +202,8 @@ pub struct ReviewResult {
     pub interval: String,
     /// Show these to the user now.
     pub answers: Vec<String>,
+    /// The card's SRS Stage after this review.
+    pub stage: Stage,
 }
 
 /// The MCP tool handler. `clock` gives "now", so tests can control time.
@@ -248,6 +283,7 @@ impl Tools {
             due: card.due.to_rfc3339_opts(SecondsFormat::Secs, true),
             interval: interval_text(card.due - now),
             answers,
+            stage: Stage::of(card.state, card.scheduled_days),
         }))
     }
 

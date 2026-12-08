@@ -2,7 +2,7 @@ mod common;
 
 use chrono::Duration;
 use common::{Harness, card, prompts, strings};
-use fsrs_mcp::tools::UpdateCardParams;
+use fsrs_mcp::tools::{Stage, UpdateCardParams};
 
 fn update(card_id: i64) -> UpdateCardParams {
     UpdateCardParams {
@@ -46,6 +46,7 @@ async fn an_update_changes_only_the_given_fields_and_keeps_scheduling() {
     assert_eq!(c.prompt, "日 (meaning)", "an omitted prompt is kept");
     assert_eq!(c.answers, ["sun", "day"]);
     assert!(c.tags.is_empty());
+    assert_eq!(c.stage, Stage::Adept);
     let decks = h.list_decks().await.unwrap();
     assert_eq!((decks[0].total, decks[0].new, decks[0].due), (2, 0, 0));
     assert!(h.get_due(None, None, None).await.unwrap().is_empty());
