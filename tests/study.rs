@@ -1,16 +1,12 @@
 mod common;
 
-use chrono::{DateTime, Duration, Utc};
-use common::{Harness, card, config, prompts};
+use chrono::Duration;
+use common::{Harness, card, config, due, prompts};
 use fsrs_mcp::{
     config::Config,
     store::Store,
     tools::{DeckSummary, Outcome, Stage, Tools},
 };
-
-fn due(r: &fsrs_mcp::tools::ReviewResult) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(&r.due).unwrap().into()
-}
 
 /// Adds one card and returns its id.
 async fn one_card(h: &Harness) -> i64 {
@@ -59,7 +55,7 @@ async fn deck_and_tag_filters_narrow_the_cards() {
     rust.tags = vec!["n5".into()];
     h.add_cards("rust", vec![rust]).await.unwrap();
 
-    let in_kanji = h.get_due(Some("kanji"), None, None).await.unwrap();
+    let in_kanji = h.get_due(Some(" kanji "), None, None).await.unwrap();
     let tagged_n5 = h.get_due(None, Some("n5"), None).await.unwrap();
     let both = h
         .get_due(Some("kanji"), Some("nature"), None)
