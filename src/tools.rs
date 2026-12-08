@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use chrono::{DateTime, Days, NaiveDate, SecondsFormat, TimeDelta, Utc};
 use rmcp::{
@@ -50,6 +50,7 @@ Returns one row per deck with a card matching the filters, and a total over thos
 `retention` is the share of passed Reviews among Reviews of cards past learning, in the same days; null when there were none. \
 Compare it with the desired retention setting FSRS schedules for (0.9 by default): well below it means the cards are too hard or the target is too high, \
 and a few Reviews say little. \
+`stages` counts cards in each SRS Stage now, and `forecast` counts cards due on each of the next 7 local days, today first, overdue cards in today, New cards left out; `days` doesn't change either. \
 `struggling` lists up to 10 Struggling Cards (3 or more Lapses over all time, so `days` does not apply), most Lapses first, to help the learner rewrite or drill them. \
 Filter by deck or tag to narrow the stats.";
 
@@ -159,6 +160,15 @@ pub enum Stage {
 }
 
 impl Stage {
+    pub const ALL: [Self; 6] = [
+        Self::New,
+        Self::Beginner,
+        Self::Adept,
+        Self::Seasoned,
+        Self::Expert,
+        Self::Master,
+    ];
+
     /// The stage of a card in FSRS `state` with an interval of `scheduled_days`.
     pub fn of(state: State, scheduled_days: i64) -> Self {
         match (state, scheduled_days) {
@@ -226,12 +236,16 @@ pub struct GetStatsParams {
 }
 
 /// Stats over the chosen days, for one deck or the total.
-#[derive(Debug, Default, Serialize, JsonSchema)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct Stats {
     /// Every Review, including Reviews of Learning Cards.
     pub reviews: i64,
     /// Passed Reviews divided by Reviews of cards past learning. Null when there were none.
     pub retention: Option<f64>,
+    /// How many cards are in each SRS Stage now, whatever `days` is.
+    pub stages: BTreeMap<Stage, i64>,
+    /// Cards due on each of the next 7 local days, today first. Today includes overdue cards. New cards are left out.
+    pub forecast: [i64; 7],
     #[serde(skip)]
     passed: i64,
     #[serde(skip)]
@@ -243,6 +257,8 @@ impl Stats {
         Self {
             reviews,
             retention: (past_learning > 0).then(|| passed as f64 / past_learning as f64),
+            stages: Stage::ALL.map(|s| (s, 0)).into(),
+            forecast: [0; 7],
             passed,
             past_learning,
         }
@@ -252,10 +268,23 @@ impl Stats {
 impl<'a> std::iter::Sum<&'a Stats> for Stats {
     /// Sums the counts and recomputes `retention` from them, not averaging it.
     fn sum<I: Iterator<Item = &'a Stats>>(iter: I) -> Self {
-        let (r, p, l) = iter.fold((0, 0, 0), |(r, p, l), s| {
-            (r + s.reviews, p + s.passed, l + s.past_learning)
-        });
-        Self::new(r, p, l)
+        let mut t = Self::new(0, 0, 0);
+        for s in iter {
+            t.reviews += s.reviews;
+            t.passed += s.passed;
+            t.past_learning += s.past_learning;
+            for (stage, n) in &s.stages {
+                *t.stages.entry(*stage).or_default() += n;
+            }
+            for (day, n) in t.forecast.iter_mut().zip(s.forecast) {
+                *day += n;
+            }
+        }
+        Self {
+            stages: t.stages,
+            forecast: t.forecast,
+            ..Self::new(t.reviews, t.passed, t.past_learning)
+        }
     }
 }
 
@@ -462,15 +491,22 @@ Change a deck's cap with `set_deck_new_per_day`.",
             return Err(format!("days must be at least 1, got {days}"));
         }
         let now = (self.clock)();
-        let first_day = self.today(now).checked_sub_days(Days::new(days as u64 - 1));
+        let today = self.today(now);
+        let first_day = today.checked_sub_days(Days::new(days as u64 - 1));
         // More days than the calendar holds means all time.
         let since = first_day
             .and_then(|d| self.local_midnight(d))
             .unwrap_or(DateTime::<Utc>::MIN_UTC);
+        let day_ends = std::array::from_fn(|i| {
+            today
+                .checked_add_days(Days::new(i as u64 + 1))
+                .and_then(|d| self.local_midnight(d))
+                .unwrap_or(DateTime::<Utc>::MAX_UTC)
+        });
         let (deck, tag) = (p.deck.as_deref().map(str::trim), p.tag.as_deref());
         let decks = self
             .store
-            .stats(deck, tag, since)
+            .stats(deck, tag, since, day_ends)
             .map_err(|e| e.to_string())?;
         let struggling = self
             .store

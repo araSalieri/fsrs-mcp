@@ -304,18 +304,19 @@ impl Store {
         .collect()
     }
 
-    /// Stats per deck with a card in `deck` or with `tag`, over reviews since `since`, sorted by deck.
+    /// Stats per deck with a card in `deck` or with `tag`, over reviews since `since`, sorted by deck. Forecast day `i` ends at `day_ends[i]`.
     pub fn stats(
         &self,
         deck: Option<&str>,
         tag: Option<&str>,
         since: DateTime<Utc>,
+        day_ends: [DateTime<Utc>; 7],
     ) -> rusqlite::Result<Vec<DeckStats>> {
         let conn = self.conn.lock().unwrap();
-        // Reviews are summed per card first, so the outer query sees one row per card.
+        // One row per card; the decks are summed below.
         let mut stmt = conn.prepare(
-            "SELECT c.deck, COALESCE(SUM(l.reviews), 0), COALESCE(SUM(l.passed), 0),
-                COALESCE(SUM(l.past_learning), 0)
+            "SELECT c.deck, COALESCE(l.reviews, 0), COALESCE(l.passed, 0),
+                COALESCE(l.past_learning, 0), c.state, c.scheduled_days, c.due
              FROM cards c LEFT JOIN (
                 SELECT card_id, COUNT(*) AS reviews,
                     SUM(state = :review AND rating != :again) AS passed,
@@ -324,7 +325,7 @@ impl Store {
              ) l ON l.card_id = c.id
              WHERE (:deck IS NULL OR c.deck = :deck)
                AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(c.tags) WHERE value = :tag))
-             GROUP BY c.deck ORDER BY c.deck",
+             ORDER BY c.deck",
         )?;
         let args = named_params! {
             ":deck": deck,
@@ -333,13 +334,28 @@ impl Store {
             ":review": REVIEW,
             ":again": AGAIN,
         };
-        stmt.query_map(args, |r| {
-            Ok(DeckStats {
-                deck: r.get(0)?,
-                stats: Stats::new(r.get(1)?, r.get(2)?, r.get(3)?),
+        let cards = stmt
+            .query_map(args, |r| {
+                let mut s = Stats::new(r.get(1)?, r.get(2)?, r.get(3)?);
+                let state = state(r.get(4)?);
+                *s.stages.entry(Stage::of(state, r.get(5)?)).or_default() += 1;
+                let due: i64 = r.get(6)?;
+                // Overdue cards fall in day 0, as it ends first.
+                if let Some(day) = day_ends.iter().position(|end| due < end.timestamp())
+                    && state != State::New
+                {
+                    s.forecast[day] += 1;
+                }
+                Ok((r.get::<_, String>(0)?, s))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(cards
+            .chunk_by(|a, b| a.0 == b.0)
+            .map(|deck| DeckStats {
+                deck: deck[0].0.clone(),
+                stats: deck.iter().map(|(_, s)| s).sum(),
             })
-        })?
-        .collect()
+            .collect())
     }
 
     /// Up to 10 cards with 3 or more lapses, in `deck` or with `tag`, most lapses first, then by id.

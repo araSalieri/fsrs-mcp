@@ -1,13 +1,14 @@
 mod common;
 
-use chrono::{Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use chrono_tz::Tz;
 use common::{Harness, card, config, strings};
 use fsrs_mcp::{
     config::Config,
     store::Store,
-    tools::{StatsResult, UpdateCardParams},
+    tools::{ReviewResult, Stage, Stats, StatsResult, UpdateCardParams},
 };
+use serde_json::json;
 
 /// Adds cards "<deck> 1" to "<deck> n" and returns their ids.
 async fn add(h: &Harness, deck: &str, n: usize) -> Vec<i64> {
@@ -129,6 +130,11 @@ fn rows(s: &StatsResult) -> Vec<(&str, i64, Option<f64>)> {
         .collect()
 }
 
+/// The total's Beginner count and cards due today.
+fn beginners_and_due_today(s: &StatsResult) -> (i64, i64) {
+    (s.total.stages[&Stage::Beginner], s.total.forecast[0])
+}
+
 #[tokio::test]
 async fn the_deck_filter_returns_only_that_deck() {
     let h = Harness::new();
@@ -141,6 +147,7 @@ async fn the_deck_filter_returns_only_that_deck() {
 
     assert_eq!(rows(&s), [("b", 1, None)]);
     assert_eq!(s.total.reviews, 1);
+    assert_eq!(beginners_and_due_today(&s), (1, 1));
 }
 
 #[tokio::test]
@@ -161,10 +168,12 @@ async fn the_tag_filter_counts_only_cards_with_that_tag_as_they_are_now() {
     h.update_card(tag(ids[1], &["n4"])).await.unwrap();
     let s = h.get_stats(None, None, Some("n4")).await.unwrap();
     assert_eq!(rows(&s), [("kanji", 3, None)]);
+    assert_eq!(beginners_and_due_today(&s), (2, 2));
 
     h.update_card(tag(ids[0], &["n5"])).await.unwrap();
     let s = h.get_stats(None, None, Some("n4")).await.unwrap();
     assert_eq!(rows(&s), [("kanji", 1, None)]);
+    assert_eq!(beginners_and_due_today(&s), (1, 1));
     assert!(
         h.get_stats(None, None, Some("n3"))
             .await
@@ -194,6 +203,67 @@ fn get_stats_is_read_only_and_says_when_to_call_it() {
     for phrase in ["progress", "desired retention"] {
         assert!(d.contains(phrase), "lacks {phrase:?}");
     }
+}
+
+/// When review result `r` says the card is next due.
+fn due(r: &ReviewResult) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(&r.due).unwrap().into()
+}
+
+/// Passes card `id` `n` times, each time once it is due.
+async fn pass(h: &Harness, id: i64, n: usize) {
+    for _ in 0..n {
+        let r = h.review(id, true).await.unwrap();
+        h.advance(due(&r) - h.now());
+    }
+}
+
+#[tokio::test]
+async fn stages_count_cards_by_srs_stage_with_all_six_present() {
+    let h = Harness::new();
+    let ids = add(&h, "kanji", 4).await;
+    pass(&h, ids[3], 3).await; // Beginner, Adept, then Seasoned
+    pass(&h, ids[2], 2).await; // Beginner, then Adept
+    h.review(ids[1], false).await.unwrap();
+    add(&h, "rust", 1).await;
+
+    let s = h.get_stats(None, None, None).await.unwrap();
+
+    let stages = |s: &Stats| serde_json::to_value(s).unwrap()["stages"].clone();
+    assert_eq!(
+        stages(&s.decks[0].stats),
+        json!({"new": 1, "beginner": 1, "adept": 1, "seasoned": 1, "expert": 0, "master": 0})
+    );
+    assert_eq!(
+        stages(&s.total),
+        json!({"new": 2, "beginner": 1, "adept": 1, "seasoned": 1, "expert": 0, "master": 0})
+    );
+}
+
+#[tokio::test]
+async fn forecast_counts_due_cards_per_local_day_with_overdue_today_and_new_left_out() {
+    let h = Harness::with(
+        Store::open_in_memory().unwrap(),
+        Config {
+            tz: Tz::Asia__Jakarta,
+            ..config()
+        },
+    );
+    let ids = add(&h, "kanji", 3).await; // ids[2] stays New
+    // 16:20 UTC on Jan 1 is 23:20 on Jan 1 in Jakarta.
+    h.advance(Duration::minutes(4 * 60 + 20));
+    graduate(&h, ids[0]).await; // due in 4 days, at 23:30 on Jan 5 in Jakarta
+    h.review(ids[1], false).await.unwrap(); // due in minutes
+    let forecast = async || h.get_stats(None, None, None).await.unwrap().total.forecast;
+    assert_eq!(forecast().await, [1, 0, 0, 0, 1, 0, 0]);
+
+    // 17:30 UTC, still Jan 1 in UTC, is 00:30 on Jan 2 in Jakarta, and ids[1] is overdue.
+    h.advance(Duration::hours(1));
+    assert_eq!(
+        h.now(),
+        Utc.with_ymd_and_hms(2026, 1, 1, 17, 30, 0).unwrap()
+    );
+    assert_eq!(forecast().await, [1, 0, 0, 1, 0, 0, 0]);
 }
 
 /// Takes a New Card past learning, then fails it from Review `n` times, each a Lapse.
