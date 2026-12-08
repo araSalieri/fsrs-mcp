@@ -51,6 +51,7 @@ Returns one row per deck with a card matching the filters, and a total over thos
 Compare it with the desired retention setting FSRS schedules for (0.9 by default): well below it means the cards are too hard or the target is too high, \
 and a few Reviews say little. \
 `stages` counts cards in each SRS Stage now, and `forecast` counts cards due on each of the next 7 local days, today first, overdue cards in today, New cards left out; `days` doesn't change either. \
+`struggling` lists up to 10 Struggling Cards (3 or more Lapses over all time, so `days` does not apply), most Lapses first, to help the learner rewrite or drill them. \
 Filter by deck or tag to narrow the stats.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -300,6 +301,18 @@ pub struct StatsResult {
     pub decks: Vec<DeckStats>,
     /// Summed over `decks`.
     pub total: Stats,
+    /// Up to 10 Struggling Cards matching the filters, most Lapses first, over all time.
+    pub struggling: Vec<StrugglingCard>,
+}
+
+/// A Card with 3 or more Lapses.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct StrugglingCard {
+    pub id: i64,
+    pub deck: String,
+    pub prompt: String,
+    /// Times the learner forgot it after it was past learning, over all time.
+    pub lapses: i64,
 }
 
 /// The MCP tool handler. `clock` gives "now", so tests can control time.
@@ -490,17 +503,21 @@ Change a deck's cap with `set_deck_new_per_day`.",
                 .and_then(|d| self.local_midnight(d))
                 .unwrap_or(DateTime::<Utc>::MAX_UTC)
         });
+        let (deck, tag) = (p.deck.as_deref().map(str::trim), p.tag.as_deref());
         let decks = self
             .store
-            .stats(
-                p.deck.as_deref().map(str::trim),
-                p.tag.as_deref(),
-                since,
-                day_ends,
-            )
+            .stats(deck, tag, since, day_ends)
+            .map_err(|e| e.to_string())?;
+        let struggling = self
+            .store
+            .struggling(deck, tag)
             .map_err(|e| e.to_string())?;
         let total = decks.iter().map(|d| &d.stats).sum();
-        Ok(Json(StatsResult { decks, total }))
+        Ok(Json(StatsResult {
+            decks,
+            total,
+            struggling,
+        }))
     }
 }
 

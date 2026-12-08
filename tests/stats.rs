@@ -265,3 +265,79 @@ async fn forecast_counts_due_cards_per_local_day_with_overdue_today_and_new_left
     );
     assert_eq!(forecast().await, [1, 0, 0, 1, 0, 0, 0]);
 }
+
+/// Takes a New Card past learning, then fails it from Review `n` times, each a Lapse.
+async fn lapse(h: &Harness, id: i64, n: usize) {
+    graduate(h, id).await;
+    for _ in 0..n {
+        h.review(id, false).await.unwrap();
+        // A fail while relearning is not a Lapse, so pass it back to Review first.
+        h.review(id, true).await.unwrap();
+    }
+}
+
+/// Each Struggling Card as (deck, prompt, lapses).
+fn struggling(s: &StatsResult) -> Vec<(&str, &str, i64)> {
+    s.struggling
+        .iter()
+        .map(|c| (c.deck.as_str(), c.prompt.as_str(), c.lapses))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_card_with_3_lapses_is_struggling_and_one_with_2_is_not() {
+    let h = Harness::new();
+    let ids = add(&h, "kanji", 2).await;
+    lapse(&h, ids[0], 3).await;
+    lapse(&h, ids[1], 2).await;
+
+    let s = h.get_stats(None, None, None).await.unwrap();
+
+    assert_eq!(struggling(&s), [("kanji", "kanji 1", 3)]);
+    assert_eq!(s.struggling[0].id, ids[0]);
+}
+
+#[tokio::test]
+async fn struggling_cards_are_sorted_by_lapses_then_id_and_capped_at_10() {
+    let h = Harness::new();
+    let ids = add(&h, "kanji", 11).await;
+    for (i, id) in ids.iter().enumerate() {
+        lapse(&h, *id, if i == 1 { 4 } else { 3 }).await;
+    }
+
+    let s = h.get_stats(None, None, None).await.unwrap();
+
+    let got: Vec<_> = s.struggling.iter().map(|c| (c.id, c.lapses)).collect();
+    let mut want = vec![(ids[1], 4), (ids[0], 3)];
+    want.extend(ids[2..10].iter().map(|id| (*id, 3)));
+    assert_eq!(got, want, "kanji 11 is dropped");
+}
+
+#[tokio::test]
+async fn the_deck_and_tag_filters_narrow_struggling_cards() {
+    let h = Harness::new();
+    let a = add(&h, "a", 2).await;
+    let b = add(&h, "b", 1).await[0];
+    for id in [a[0], a[1], b] {
+        lapse(&h, id, 3).await;
+    }
+    h.update_card(UpdateCardParams {
+        card_id: a[1],
+        prompt: None,
+        answers: None,
+        tags: Some(strings(&["n4"])),
+    })
+    .await
+    .unwrap();
+
+    let prompts = async |deck, tag| {
+        let s = h.get_stats(None, deck, tag).await.unwrap();
+        struggling(&s)
+            .into_iter()
+            .map(|c| c.1.to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(prompts(None, None).await, ["a 1", "a 2", "b 1"]);
+    assert_eq!(prompts(Some("b"), None).await, ["b 1"]);
+    assert_eq!(prompts(None, Some("n4")).await, ["a 2"]);
+}

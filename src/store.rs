@@ -5,7 +5,8 @@ use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
 use crate::tools::{
-    AddCardsResult, Card, DeckStats, DeckSummary, NewCard, Stage, Stats, UpdateCardParams,
+    AddCardsResult, Card, DeckStats, DeckSummary, NewCard, Stage, Stats, StrugglingCard,
+    UpdateCardParams,
 };
 
 /// The `state` column value of a never reviewed card, bound to `:new` in queries.
@@ -355,6 +356,31 @@ impl Store {
                 stats: deck.iter().map(|(_, s)| s).sum(),
             })
             .collect())
+    }
+
+    /// Up to 10 cards with 3 or more lapses, in `deck` or with `tag`, most lapses first, then by id.
+    pub fn struggling(
+        &self,
+        deck: Option<&str>,
+        tag: Option<&str>,
+    ) -> rusqlite::Result<Vec<StrugglingCard>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, deck, prompt, lapses FROM cards
+             WHERE lapses >= 3
+               AND (:deck IS NULL OR deck = :deck)
+               AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(tags) WHERE value = :tag))
+             ORDER BY lapses DESC, id LIMIT 10",
+        )?;
+        stmt.query_map(named_params! { ":deck": deck, ":tag": tag }, |r| {
+            Ok(StrugglingCard {
+                id: r.get(0)?,
+                deck: r.get(1)?,
+                prompt: r.get(2)?,
+                lapses: r.get(3)?,
+            })
+        })?
+        .collect()
     }
 }
 
