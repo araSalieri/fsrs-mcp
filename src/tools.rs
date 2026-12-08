@@ -360,7 +360,7 @@ impl Tools {
         let cards = self
             .store
             .due_cards(
-                p.deck.as_deref(),
+                deck_filter(p.deck.as_deref()),
                 p.tag.as_deref(),
                 limit,
                 now,
@@ -503,7 +503,7 @@ Change a deck's cap with `set_deck_new_per_day`.",
                 .and_then(|d| self.local_midnight(d))
                 .unwrap_or(DateTime::<Utc>::MAX_UTC)
         });
-        let (deck, tag) = (p.deck.as_deref().map(str::trim), p.tag.as_deref());
+        let (deck, tag) = (deck_filter(p.deck.as_deref()), p.tag.as_deref());
         let decks = self
             .store
             .stats(deck, tag, since, day_ends)
@@ -549,6 +549,11 @@ fn clean_deck(deck: &mut String) -> Result<(), &'static str> {
         return Err("deck must not be empty");
     }
     Ok(())
+}
+
+/// A `deck` filter, trimmed as `clean_deck` trims stored deck names.
+fn deck_filter(deck: Option<&str>) -> Option<&str> {
+    deck.map(str::trim)
 }
 
 /// Trims a prompt in place and rejects an empty one.

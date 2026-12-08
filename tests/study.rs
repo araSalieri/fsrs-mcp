@@ -59,7 +59,7 @@ async fn deck_and_tag_filters_narrow_the_cards() {
     rust.tags = vec!["n5".into()];
     h.add_cards("rust", vec![rust]).await.unwrap();
 
-    let in_kanji = h.get_due(Some("kanji"), None, None).await.unwrap();
+    let in_kanji = h.get_due(Some(" kanji "), None, None).await.unwrap();
     let tagged_n5 = h.get_due(None, Some("n5"), None).await.unwrap();
     let both = h
         .get_due(Some("kanji"), Some("nature"), None)
