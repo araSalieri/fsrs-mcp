@@ -1,12 +1,12 @@
 mod common;
 
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono::{Duration, TimeZone, Utc};
 use chrono_tz::Tz;
-use common::{Harness, card, config, strings};
+use common::{Harness, card, config, due, strings};
 use fsrs_mcp::{
     config::Config,
     store::Store,
-    tools::{ReviewResult, Stage, Stats, StatsResult, UpdateCardParams},
+    tools::{Stats, StatsResult, UpdateCardParams},
 };
 use serde_json::json;
 
@@ -16,6 +16,27 @@ async fn add(h: &Harness, deck: &str, n: usize) -> Vec<i64> {
         .map(|i| card(&format!("{deck} {i}"), &["x"]))
         .collect();
     h.add_cards(deck, cards).await.unwrap().created
+}
+
+/// A harness in Jakarta, UTC+7.
+fn jakarta() -> Harness {
+    Harness::with(
+        Store::open_in_memory().unwrap(),
+        Config {
+            tz: Tz::Asia__Jakarta,
+            ..config()
+        },
+    )
+}
+
+/// Sets card `id`'s tags to `tags`.
+fn retag(id: i64, tags: &[&str]) -> UpdateCardParams {
+    UpdateCardParams {
+        card_id: id,
+        prompt: None,
+        answers: None,
+        tags: Some(strings(tags)),
+    }
 }
 
 #[tokio::test]
@@ -48,13 +69,7 @@ async fn reviews_count_every_review_in_the_window_and_older_ones_drop_out() {
 
 #[tokio::test]
 async fn days_1_covers_only_today_since_local_midnight() {
-    let h = Harness::with(
-        Store::open_in_memory().unwrap(),
-        Config {
-            tz: Tz::Asia__Jakarta,
-            ..config()
-        },
-    );
+    let h = jakarta();
     let ids = add(&h, "kanji", 1).await;
     // 16:30 UTC on Jan 1 is 23:30 on Jan 1 in Jakarta.
     h.advance(Duration::minutes(4 * 60 + 30));
@@ -158,19 +173,13 @@ async fn the_tag_filter_counts_only_cards_with_that_tag_as_they_are_now() {
         h.review(*id, false).await.unwrap();
     }
     h.review(ids[0], false).await.unwrap();
-    let tag = |id, tags: &[&str]| UpdateCardParams {
-        card_id: id,
-        prompt: None,
-        answers: None,
-        tags: Some(strings(tags)),
-    };
-    h.update_card(tag(ids[0], &["n4"])).await.unwrap();
-    h.update_card(tag(ids[1], &["n4"])).await.unwrap();
+    h.update_card(retag(ids[0], &["n4"])).await.unwrap();
+    h.update_card(retag(ids[1], &["n4"])).await.unwrap();
     let s = h.get_stats(None, None, Some("n4")).await.unwrap();
     assert_eq!(rows(&s), [("kanji", 3, None)]);
     assert_eq!(beginners_and_due_today(&s), (2, 2));
 
-    h.update_card(tag(ids[0], &["n5"])).await.unwrap();
+    h.update_card(retag(ids[0], &["n5"])).await.unwrap();
     let s = h.get_stats(None, None, Some("n4")).await.unwrap();
     assert_eq!(rows(&s), [("kanji", 1, None)]);
     assert_eq!(beginners_and_due_today(&s), (1, 1));
@@ -205,11 +214,6 @@ fn get_stats_is_read_only_and_says_when_to_call_it() {
     }
 }
 
-/// When review result `r` says the card is next due.
-fn due(r: &ReviewResult) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(&r.due).unwrap().into()
-}
-
 /// Passes card `id` `n` times, each time once it is due.
 async fn pass(h: &Harness, id: i64, n: usize) {
     for _ in 0..n {
@@ -242,13 +246,7 @@ async fn stages_count_cards_by_srs_stage_with_all_six_present() {
 
 #[tokio::test]
 async fn forecast_counts_due_cards_per_local_day_with_overdue_today_and_new_left_out() {
-    let h = Harness::with(
-        Store::open_in_memory().unwrap(),
-        Config {
-            tz: Tz::Asia__Jakarta,
-            ..config()
-        },
-    );
+    let h = jakarta();
     let ids = add(&h, "kanji", 3).await; // ids[2] stays New
     // 16:20 UTC on Jan 1 is 23:20 on Jan 1 in Jakarta.
     h.advance(Duration::minutes(4 * 60 + 20));
@@ -321,14 +319,7 @@ async fn the_deck_and_tag_filters_narrow_struggling_cards() {
     for id in [a[0], a[1], b] {
         lapse(&h, id, 3).await;
     }
-    h.update_card(UpdateCardParams {
-        card_id: a[1],
-        prompt: None,
-        answers: None,
-        tags: Some(strings(&["n4"])),
-    })
-    .await
-    .unwrap();
+    h.update_card(retag(a[1], &["n4"])).await.unwrap();
 
     let prompts = async |deck, tag| {
         let s = h.get_stats(None, deck, tag).await.unwrap();

@@ -16,6 +16,11 @@ use fsrs_mcp::{
 };
 use rmcp::{Json, handler::server::wrapper::Parameters};
 
+/// When review result `r` says the card is next due.
+pub fn due(r: &ReviewResult) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(&r.due).unwrap().into()
+}
+
 /// Tools over an in-memory store, with a clock the test controls.
 pub struct Harness {
     pub tools: Tools,

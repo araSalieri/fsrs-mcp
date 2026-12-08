@@ -1,16 +1,12 @@
 mod common;
 
-use chrono::{DateTime, Duration, Utc};
-use common::{Harness, card, config, prompts};
+use chrono::Duration;
+use common::{Harness, card, config, due, prompts};
 use fsrs_mcp::{
     config::Config,
     store::Store,
     tools::{DeckSummary, Outcome, Stage, Tools},
 };
-
-fn due(r: &fsrs_mcp::tools::ReviewResult) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(&r.due).unwrap().into()
-}
 
 /// Adds one card and returns its id.
 async fn one_card(h: &Harness) -> i64 {
