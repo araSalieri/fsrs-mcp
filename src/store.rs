@@ -4,10 +4,16 @@ use chrono::{DateTime, Utc};
 use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
-use crate::tools::{AddCardsResult, Card, DeckSummary, NewCard, Stage, UpdateCardParams};
+use crate::tools::{
+    AddCardsResult, Card, DeckStats, DeckSummary, NewCard, Stage, Stats, UpdateCardParams,
+};
 
 /// The `state` column value of a never reviewed card, bound to `:new` in queries.
 const NEW: i64 = State::New as i64;
+/// The `state` column value of a card past learning.
+const REVIEW: i64 = State::Review as i64;
+/// The `rating` column value of a failed review.
+const AGAIN: i64 = Rating::Again as i64;
 
 /// The daily new-card cap deck `c.deck` uses: its own in `deck_settings`, else `:new_per_day`.
 macro_rules! cap {
@@ -292,6 +298,44 @@ impl Store {
                 due: r.get(3)?,
                 new_per_day: r.get(4)?,
                 new_today: r.get(5)?,
+            })
+        })?
+        .collect()
+    }
+
+    /// Stats per deck with a card in `deck` or with `tag`, over reviews since `since`, sorted by deck.
+    pub fn stats(
+        &self,
+        deck: Option<&str>,
+        tag: Option<&str>,
+        since: DateTime<Utc>,
+    ) -> rusqlite::Result<Vec<DeckStats>> {
+        let conn = self.conn.lock().unwrap();
+        // Reviews are summed per card first, so the outer query sees one row per card.
+        let mut stmt = conn.prepare(
+            "SELECT c.deck, COALESCE(SUM(l.reviews), 0), COALESCE(SUM(l.passed), 0),
+                COALESCE(SUM(l.past_learning), 0)
+             FROM cards c LEFT JOIN (
+                SELECT card_id, COUNT(*) AS reviews,
+                    SUM(state = :review AND rating != :again) AS passed,
+                    SUM(state = :review) AS past_learning
+                FROM review_log WHERE reviewed_at >= :since GROUP BY card_id
+             ) l ON l.card_id = c.id
+             WHERE (:deck IS NULL OR c.deck = :deck)
+               AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(c.tags) WHERE value = :tag))
+             GROUP BY c.deck ORDER BY c.deck",
+        )?;
+        let args = named_params! {
+            ":deck": deck,
+            ":tag": tag,
+            ":since": since.timestamp(),
+            ":review": REVIEW,
+            ":again": AGAIN,
+        };
+        stmt.query_map(args, |r| {
+            Ok(DeckStats {
+                deck: r.get(0)?,
+                stats: Stats::new(r.get(1)?, r.get(2)?, r.get(3)?),
             })
         })?
         .collect()

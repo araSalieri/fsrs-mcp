@@ -1,0 +1,197 @@
+mod common;
+
+use chrono::{Duration, TimeZone, Utc};
+use chrono_tz::Tz;
+use common::{Harness, card, config, strings};
+use fsrs_mcp::{
+    config::Config,
+    store::Store,
+    tools::{StatsResult, UpdateCardParams},
+};
+
+/// Adds cards "<deck> 1" to "<deck> n" and returns their ids.
+async fn add(h: &Harness, deck: &str, n: usize) -> Vec<i64> {
+    let cards = (1..=n)
+        .map(|i| card(&format!("{deck} {i}"), &["x"]))
+        .collect();
+    h.add_cards(deck, cards).await.unwrap().created
+}
+
+#[tokio::test]
+async fn reviews_count_every_review_in_the_window_and_older_ones_drop_out() {
+    let h = Harness::new();
+    let ids = add(&h, "kanji", 1).await;
+    // Both are Reviews of a Learning Card, and still count.
+    h.review(ids[0], false).await.unwrap();
+    h.review(ids[0], false).await.unwrap();
+
+    let s = h.get_stats(None, None, None).await.unwrap();
+    assert_eq!(
+        (s.decks[0].deck.as_str(), s.decks[0].stats.reviews),
+        ("kanji", 2)
+    );
+    assert_eq!(s.total.reviews, 2);
+
+    // Jan 30: the default 30 days start at midnight on Jan 1.
+    h.advance(Duration::days(29));
+    assert_eq!(
+        h.get_stats(None, None, None).await.unwrap().total.reviews,
+        2
+    );
+    h.advance(Duration::days(1));
+    assert_eq!(
+        h.get_stats(None, None, None).await.unwrap().total.reviews,
+        0
+    );
+}
+
+#[tokio::test]
+async fn days_1_covers_only_today_since_local_midnight() {
+    let h = Harness::with(
+        Store::open_in_memory().unwrap(),
+        Config {
+            tz: Tz::Asia__Jakarta,
+            ..config()
+        },
+    );
+    let ids = add(&h, "kanji", 1).await;
+    // 16:30 UTC on Jan 1 is 23:30 on Jan 1 in Jakarta.
+    h.advance(Duration::minutes(4 * 60 + 30));
+    assert_eq!(
+        h.now(),
+        Utc.with_ymd_and_hms(2026, 1, 1, 16, 30, 0).unwrap()
+    );
+    h.review(ids[0], false).await.unwrap();
+    // 17:30 UTC, still Jan 1 in UTC, is 00:30 on Jan 2 in Jakarta.
+    h.advance(Duration::hours(1));
+    h.review(ids[0], false).await.unwrap();
+
+    let reviews = async |days| {
+        h.get_stats(Some(days), None, None)
+            .await
+            .unwrap()
+            .total
+            .reviews
+    };
+    assert_eq!(reviews(1).await, 1);
+    assert_eq!(reviews(2).await, 2);
+    assert_eq!(reviews(i64::MAX).await, 2, "no upper limit");
+
+    let err = h.get_stats(Some(0), None, None).await.unwrap_err();
+    assert!(err.contains("days must be at least 1"), "{err}");
+}
+
+/// Passes a New Card twice, which takes it past learning with two Reviews of a Learning Card.
+async fn graduate(h: &Harness, id: i64) {
+    h.review(id, true).await.unwrap();
+    h.advance(Duration::minutes(10));
+    let r = h.review(id, true).await.unwrap();
+    assert!(
+        r.interval.ends_with("days"),
+        "still learning: {}",
+        r.interval
+    );
+}
+
+#[tokio::test]
+async fn retention_counts_only_reviews_of_cards_past_learning() {
+    let h = Harness::new();
+    let a = add(&h, "a", 1).await[0];
+    let b = add(&h, "b", 1).await[0];
+    let c = add(&h, "c", 1).await[0];
+    graduate(&h, a).await;
+    graduate(&h, b).await;
+    h.review(c, false).await.unwrap();
+
+    let s = h.get_stats(None, None, None).await.unwrap();
+    assert_eq!(s.total.reviews, 5);
+    assert_eq!(s.total.retention, None, "only Learning Cards so far");
+
+    h.review(a, true).await.unwrap();
+    h.review(a, false).await.unwrap(); // a Lapse
+    h.review(a, true).await.unwrap(); // relearning, so left out
+    h.review(b, true).await.unwrap();
+
+    let s = h.get_stats(None, None, None).await.unwrap();
+    assert_eq!(
+        rows(&s),
+        [("a", 5, Some(0.5)), ("b", 3, Some(1.0)), ("c", 1, None)]
+    );
+    // 2 passed of 3, not the average of 0.5 and 1.0.
+    assert_eq!((s.total.reviews, s.total.retention), (9, Some(2.0 / 3.0)));
+}
+
+/// Each row as (deck, reviews, retention).
+fn rows(s: &StatsResult) -> Vec<(&str, i64, Option<f64>)> {
+    s.decks
+        .iter()
+        .map(|d| (d.deck.as_str(), d.stats.reviews, d.stats.retention))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_deck_filter_returns_only_that_deck() {
+    let h = Harness::new();
+    let a = add(&h, "a", 1).await[0];
+    let b = add(&h, "b", 1).await[0];
+    h.review(a, false).await.unwrap();
+    h.review(b, false).await.unwrap();
+
+    let s = h.get_stats(None, Some(" b "), None).await.unwrap();
+
+    assert_eq!(rows(&s), [("b", 1, None)]);
+    assert_eq!(s.total.reviews, 1);
+}
+
+#[tokio::test]
+async fn the_tag_filter_counts_only_cards_with_that_tag_as_they_are_now() {
+    let h = Harness::new();
+    let ids = add(&h, "kanji", 3).await;
+    for id in &ids {
+        h.review(*id, false).await.unwrap();
+    }
+    h.review(ids[0], false).await.unwrap();
+    let tag = |id, tags: &[&str]| UpdateCardParams {
+        card_id: id,
+        prompt: None,
+        answers: None,
+        tags: Some(strings(tags)),
+    };
+    h.update_card(tag(ids[0], &["n4"])).await.unwrap();
+    h.update_card(tag(ids[1], &["n4"])).await.unwrap();
+    let s = h.get_stats(None, None, Some("n4")).await.unwrap();
+    assert_eq!(rows(&s), [("kanji", 3, None)]);
+
+    h.update_card(tag(ids[0], &["n5"])).await.unwrap();
+    let s = h.get_stats(None, None, Some("n4")).await.unwrap();
+    assert_eq!(rows(&s), [("kanji", 1, None)]);
+    assert!(
+        h.get_stats(None, None, Some("n3"))
+            .await
+            .unwrap()
+            .decks
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_deck_with_a_cap_but_no_cards_is_absent_and_a_quiet_deck_shows_0() {
+    let h = Harness::new();
+    h.set_deck_new_per_day("empty", Some(5)).await.unwrap();
+    add(&h, "quiet", 1).await;
+
+    let s = h.get_stats(None, None, None).await.unwrap();
+
+    assert_eq!(rows(&s), [("quiet", 0, None)]);
+    assert_eq!((s.total.reviews, s.total.retention), (0, None));
+}
+
+#[test]
+fn get_stats_is_read_only_and_says_when_to_call_it() {
+    let tool = fsrs_mcp::tools::Tools::get_stats_tool_attr();
+    assert_eq!(tool.annotations.unwrap().read_only_hint, Some(true));
+    let d = tool.description.unwrap();
+    for phrase in ["progress", "desired retention"] {
+        assert!(d.contains(phrase), "lacks {phrase:?}");
+    }
+}

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use chrono::{DateTime, Days, NaiveDate, SecondsFormat, TimeDelta, Utc};
 use rmcp::{
     Json, ServerHandler, handler::server::wrapper::Parameters, tool, tool_handler, tool_router,
 };
@@ -43,6 +43,13 @@ Pass only if the answer is correct under the quiz rules, otherwise fail. \
 Returns when the card is next due, the interval until then, the accepted answers to show the user, and the card's SRS Stage after this review, e.g. to tell the learner it is now adept. ",
     quiz_rules!()
 );
+
+const GET_STATS: &str = "Show how the learner is doing. Call it when they ask about their progress, e.g. \"how am I doing?\". \
+Returns one row per deck with a card matching the filters, and a total over those rows. \
+`reviews` counts every Review in the last `days` local days (default 30, 1 means today only), including Reviews of Learning Cards. \
+`retention` is the share of passed Reviews among Reviews of cards past learning, in the same days; null when there were none. \
+Compare it with the desired retention setting FSRS schedules for (0.9 by default): well below it means the cards are too hard or the target is too high, \
+and a few Reviews say little. Filter by deck or tag to narrow the stats.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct NewCard {
@@ -204,6 +211,65 @@ pub struct ReviewResult {
     pub answers: Vec<String>,
     /// The card's SRS Stage after this review.
     pub stage: Stage,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetStatsParams {
+    /// How many local days back to count, today included. Default 30, at least 1.
+    pub days: Option<i64>,
+    /// Only this deck.
+    pub deck: Option<String>,
+    /// Only cards with this tag.
+    pub tag: Option<String>,
+}
+
+/// Stats over the chosen days, for one deck or the total.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct Stats {
+    /// Every Review, including Reviews of Learning Cards.
+    pub reviews: i64,
+    /// Passed Reviews divided by Reviews of cards past learning. Null when there were none.
+    pub retention: Option<f64>,
+    #[serde(skip)]
+    passed: i64,
+    #[serde(skip)]
+    past_learning: i64,
+}
+
+impl Stats {
+    pub(crate) fn new(reviews: i64, passed: i64, past_learning: i64) -> Self {
+        Self {
+            reviews,
+            retention: (past_learning > 0).then(|| passed as f64 / past_learning as f64),
+            passed,
+            past_learning,
+        }
+    }
+}
+
+impl<'a> std::iter::Sum<&'a Stats> for Stats {
+    /// Sums the counts and recomputes `retention` from them, not averaging it.
+    fn sum<I: Iterator<Item = &'a Stats>>(iter: I) -> Self {
+        let (r, p, l) = iter.fold((0, 0, 0), |(r, p, l), s| {
+            (r + s.reviews, p + s.passed, l + s.past_learning)
+        });
+        Self::new(r, p, l)
+    }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DeckStats {
+    pub deck: String,
+    #[serde(flatten)]
+    pub stats: Stats,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct StatsResult {
+    /// One row per deck with a card matching the filters, sorted by name.
+    pub decks: Vec<DeckStats>,
+    /// Summed over `decks`.
+    pub total: Stats,
 }
 
 /// The MCP tool handler. `clock` gives "now", so tests can control time.
@@ -371,17 +437,49 @@ Change a deck's cap with `set_deck_new_per_day`.",
             .map_err(|e| e.to_string())?;
         Ok(Json(Decks { decks }))
     }
+
+    #[tool(description = GET_STATS, annotations(read_only_hint = true))]
+    pub async fn get_stats(
+        &self,
+        Parameters(p): Parameters<GetStatsParams>,
+    ) -> Result<Json<StatsResult>, String> {
+        let days = p.days.unwrap_or(30);
+        if days < 1 {
+            return Err(format!("days must be at least 1, got {days}"));
+        }
+        let now = (self.clock)();
+        let first_day = self.today(now).checked_sub_days(Days::new(days as u64 - 1));
+        // More days than the calendar holds means all time.
+        let since = first_day
+            .and_then(|d| self.local_midnight(d))
+            .unwrap_or(DateTime::<Utc>::MIN_UTC);
+        let decks = self
+            .store
+            .stats(p.deck.as_deref().map(str::trim), p.tag.as_deref(), since)
+            .map_err(|e| e.to_string())?;
+        let total = decks.iter().map(|d| &d.stats).sum();
+        Ok(Json(StatsResult { decks, total }))
+    }
 }
 
 impl Tools {
+    /// The local date in `TZ` at `now`.
+    fn today(&self, now: DateTime<Utc>) -> NaiveDate {
+        now.with_timezone(&self.config.tz).date_naive()
+    }
+
     /// The latest local midnight in `TZ`, as UTC.
     fn day_start(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        self.local_midnight(self.today(now)).unwrap_or(now)
+    }
+
+    /// When local day `day` starts in `TZ`, as UTC.
+    fn local_midnight(&self, day: NaiveDate) -> Option<DateTime<Utc>> {
         let tz = self.config.tz;
-        let day = now.with_timezone(&tz).date_naive();
         // A DST gap can skip midnight; the day then starts at the first whole hour that exists.
         (0..24)
             .find_map(|h| day.and_hms_opt(h, 0, 0)?.and_local_timezone(tz).earliest())
-            .map_or(now, |t| t.with_timezone(&Utc))
+            .map(|t| t.with_timezone(&Utc))
     }
 }
 
