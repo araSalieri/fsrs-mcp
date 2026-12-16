@@ -250,3 +250,51 @@ async fn forecast_counts_due_cards_per_local_day_with_overdue_today_and_new_left
     );
     assert_eq!(forecast().await, [1, 0, 0, 1, 0, 0, 0]);
 }
+
+/// Takes a New Card past learning, then fails it from Review `n` times, each a Lapse.
+async fn lapse(h: &Harness, id: i64, n: usize) {
+    graduate(h, id).await;
+    for _ in 0..n {
+        h.review(id, false).await.unwrap();
+        // A fail while relearning is not a Lapse, so pass it back to Review first.
+        h.review(id, true).await.unwrap();
+    }
+}
+
+/// Each Struggling Card as (Written Form, direction, lapses).
+fn struggling(s: &StatsResult) -> Vec<(&str, Direction, i64)> {
+    s.struggling
+        .iter()
+        .map(|c| (c.item.fields.written_form(), c.direction, c.lapses))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_card_with_3_lapses_is_struggling_and_listed_with_its_item() {
+    let h = Harness::new();
+    let ids = add(&h, "kanji", 2).await;
+    lapse(&h, ids[0], 3).await;
+    lapse(&h, ids[1], 2).await;
+
+    let s = h.get_stats(None, None, None).await.unwrap();
+
+    assert_eq!(struggling(&s), [("kanji1", Direction::Meaning, 3)]);
+    let c = &s.struggling[0];
+    assert_eq!((c.id, c.item.deck.as_str()), (ids[0], "kanji"));
+}
+
+#[tokio::test]
+async fn struggling_cards_are_sorted_by_lapses_then_id_and_capped_at_10() {
+    let h = Harness::new();
+    let ids = add(&h, "kanji", 11).await;
+    for (i, id) in ids.iter().enumerate() {
+        lapse(&h, *id, if i == 1 { 4 } else { 3 }).await;
+    }
+
+    let s = h.get_stats(None, None, None).await.unwrap();
+
+    let got: Vec<_> = s.struggling.iter().map(|c| (c.id, c.lapses)).collect();
+    let mut want = vec![(ids[1], 4), (ids[0], 3)];
+    want.extend(ids[2..10].iter().map(|id| (*id, 3)));
+    assert_eq!(got, want, "kanji11 is dropped");
+}

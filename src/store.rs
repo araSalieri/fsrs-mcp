@@ -4,12 +4,18 @@ use chrono::{DateTime, Utc};
 use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
-use crate::tools::{AddedItem, CardRef, Direction, DueCard, Item, NewItem, Stage, StatsResult};
+use crate::tools::{
+    AddedItem, CardRef, Direction, DueCard, Item, NewItem, Stage, StatsResult, StrugglingCard,
+};
 
 /// The `state` column value of a never reviewed Card.
 const STATE_NEW: i64 = State::New as i64;
 /// The `state` column value of a Card past learning.
 const STATE_REVIEW: i64 = State::Review as i64;
+/// A Struggling Card has at least this many Lapses.
+const STRUGGLING_LAPSES: i64 = 3;
+/// `get_stats` lists at most this many Struggling Cards.
+const STRUGGLING_MAX: i64 = 10;
 
 /// Schema steps, applied in order. `user_version` holds how many have run. Timestamps are UTC unix seconds. FSRS columns default to rs-fsrs's `Card::default()`, and state 0 is `State::New`.
 const MIGRATIONS: &[&str] = &["
@@ -313,6 +319,37 @@ impl Store {
             }
         }
         Ok(s)
+    }
+
+    /// Up to `STRUGGLING_MAX` Struggling Cards in `deck` and with `tag`, most Lapses first, then by id.
+    pub fn struggling(
+        &self,
+        deck: Option<&str>,
+        tag: Option<&str>,
+    ) -> rusqlite::Result<Vec<StrugglingCard>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT c.id, c.direction, c.lapses, i.id, i.deck, i.fields, i.tags
+             FROM cards c JOIN items i ON i.id = c.item_id
+             WHERE c.lapses >= :min_lapses AND (:deck IS NULL OR i.deck = :deck)
+               AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))
+             ORDER BY c.lapses DESC, c.id LIMIT :max",
+        )?;
+        let args = named_params! {
+            ":deck": deck,
+            ":tag": tag,
+            ":min_lapses": STRUGGLING_LAPSES,
+            ":max": STRUGGLING_MAX,
+        };
+        stmt.query_map(args, |r| {
+            Ok(StrugglingCard {
+                id: r.get(0)?,
+                direction: Direction::parse(&r.get::<_, String>(1)?),
+                lapses: r.get(2)?,
+                item: item(r, 3)?,
+            })
+        })?
+        .collect()
     }
 }
 

@@ -492,6 +492,18 @@ pub struct StatsResult {
     pub kinds: BTreeMap<String, Stats>,
     /// Per Card direction, e.g. "listening".
     pub directions: BTreeMap<String, Stats>,
+    /// Up to 10 Struggling Cards matching the filters, most Lapses first.
+    pub struggling: Vec<StrugglingCard>,
+}
+
+/// A Card with 3 or more Lapses.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct StrugglingCard {
+    pub id: i64,
+    pub direction: Direction,
+    pub item: Item,
+    /// Lapses over all time.
+    pub lapses: i64,
 }
 
 /// The MCP tool handler. `clock` gives "now", so tests can control time.
@@ -612,14 +624,17 @@ impl Tools {
                 .and_then(|d| self.local_midnight(d))
                 .unwrap_or(DateTime::<Utc>::MAX_UTC)
         });
-        let stats = self
+        let (deck, tag) = (
+            p.deck.as_deref().map(str::trim),
+            p.tag.as_deref().map(str::trim),
+        );
+        let mut stats = self
             .store
-            .stats(
-                p.deck.as_deref().map(str::trim),
-                p.tag.as_deref().map(str::trim),
-                since,
-                day_ends,
-            )
+            .stats(deck, tag, since, day_ends)
+            .map_err(|e| e.to_string())?;
+        stats.struggling = self
+            .store
+            .struggling(deck, tag)
             .map_err(|e| e.to_string())?;
         Ok(Json(stats))
     }
