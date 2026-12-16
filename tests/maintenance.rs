@@ -319,3 +319,123 @@ async fn a_word_that_loses_its_kanji_loses_its_reading_card() {
     let due = h.get_due(None, None).await.unwrap();
     assert!(due.iter().all(|c| c.id != reading));
 }
+
+#[tokio::test]
+async fn an_update_that_would_duplicate_another_item_in_the_deck_is_refused() {
+    let h = Harness::new();
+    let added = h
+        .add_items(
+            "japanese",
+            vec![
+                word("食べる", "たべる", &["to eat"]),
+                word("飲む", "のむ", &["to drink"]),
+            ],
+        )
+        .await
+        .unwrap();
+    let to = |id, form: &str| {
+        change(
+            id,
+            FieldChanges {
+                written_form: Some(form.into()),
+                ..Default::default()
+            },
+        )
+    };
+
+    let err = h
+        .update_item(to(added[1].item.id, " 食べる "))
+        .await
+        .unwrap_err();
+    assert!(err.contains("食べる"), "{err}");
+    assert!(err.contains(&added[0].item.id.to_string()), "{err}");
+    assert_eq!(forms(&h.find_items(query("飲む")).await.unwrap()), ["飲む"]);
+
+    h.update_item(to(added[0].item.id, "食べる"))
+        .await
+        .expect("an Item keeping its own written form is not a duplicate");
+}
+
+#[tokio::test]
+async fn updates_are_validated_like_add_items_and_change_nothing_when_refused() {
+    let h = Harness::new();
+    let id = h
+        .add_items("japanese", vec![word("食べる", "たべる", &["to eat"])])
+        .await
+        .unwrap()[0]
+        .item
+        .id;
+
+    for (fields, tags, expected) in [
+        (
+            FieldChanges {
+                meanings: Some(vec![]),
+                ..Default::default()
+            },
+            None,
+            "meaning",
+        ),
+        (
+            FieldChanges {
+                reading: Some("taberu".into()),
+                ..Default::default()
+            },
+            None,
+            "kana",
+        ),
+        (
+            FieldChanges {
+                prompt: Some("Eat?".into()),
+                ..Default::default()
+            },
+            None,
+            "prompt",
+        ),
+        (FieldChanges::default(), Some(strings(&["n5", " "])), "tag"),
+    ] {
+        let err = h
+            .update_item(UpdateItemParams {
+                item_id: id,
+                fields,
+                tags,
+            })
+            .await
+            .unwrap_err();
+        assert!(err.contains(expected), "{err}");
+    }
+
+    let found = h.find_items(query("食べる")).await.unwrap();
+    assert_eq!(
+        found[0].item.fields,
+        ItemFields::Word {
+            written_form: "食べる".into(),
+            reading: Some("たべる".into()),
+            meanings: strings(&["to eat"]),
+        }
+    );
+    assert!(found[0].item.tags.is_empty());
+}
+
+#[tokio::test]
+async fn tags_are_trimmed_on_add_and_update() {
+    let h = Harness::new();
+    let mut tagged = word("食べる", "たべる", &["to eat"]);
+    tagged.tags = strings(&[" n5 "]);
+    let added = h.add_items("japanese", vec![tagged]).await.unwrap();
+    assert_eq!(added[0].item.tags, ["n5"]);
+    let mut blank = word("飲む", "のむ", &["to drink"]);
+    blank.tags = strings(&[""]);
+    let err = h.add_items("japanese", vec![blank]).await.unwrap_err();
+    assert!(err.contains("item 1") && err.contains("tag"), "{err}");
+
+    let updated = h
+        .update_item(UpdateItemParams {
+            tags: Some(strings(&["n5", " verbs "])),
+            ..update(added[0].item.id)
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(updated.item.tags, ["n5", "verbs"]);
+    assert_eq!(updated.item.fields, added[0].item.fields);
+}

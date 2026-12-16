@@ -505,7 +505,10 @@ impl Tools {
     ) -> Result<Json<AddItemsResult>, String> {
         clean_deck(&mut p.deck)?;
         for (i, item) in (1..).zip(&mut p.items) {
-            item.fields.clean().map_err(|e| format!("item {i}: {e}"))?;
+            item.fields
+                .clean()
+                .and_then(|()| clean_tags(&mut item.tags))
+                .map_err(|e| format!("item {i}: {e}"))?;
         }
         for (i, item) in (1..).zip(&p.items) {
             let (kind, form) = (item.fields.kind(), item.fields.written_form());
@@ -616,7 +619,8 @@ Validated like `add_items`; a change that would duplicate another Item in the de
         }
         item.fields = serde_json::from_value(fields).unwrap();
         item.fields.clean()?;
-        if let Some(tags) = p.tags {
+        if let Some(mut tags) = p.tags {
+            clean_tags(&mut tags)?;
             item.tags = tags;
         }
         self.check_unique(&item.deck, &item.fields, Some(id))?;
@@ -679,6 +683,15 @@ fn clean_all(list: &mut [String], err: &'static str) -> Result<(), &'static str>
     list.iter_mut().for_each(trim);
     if list.is_empty() || list.iter().any(String::is_empty) {
         return Err(err);
+    }
+    Ok(())
+}
+
+/// Trims every Tag and rejects an empty one.
+fn clean_tags(tags: &mut [String]) -> Result<(), &'static str> {
+    tags.iter_mut().for_each(trim);
+    if tags.iter().any(String::is_empty) {
+        return Err("no tag may be empty");
     }
     Ok(())
 }
