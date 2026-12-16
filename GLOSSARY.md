@@ -1,11 +1,11 @@
 # fsrs-mcp
 
-Spaced-repetition study for Japanese kanji, words and phrases, run by an agent in Discord, scheduled with FSRS.
+Spaced-repetition study run by an agent in Discord, scheduled with FSRS. Japanese is one subject among others, such as tech.
 
 ## Content
 
 **Deck**:
-A named group of Items, such as `japanese` or `genki`. It exists once it has an Item.
+A named group of Items, such as `japanese`, `genki` or `rust`. A subject is one or more Decks. It exists once it has an Item.
 _Avoid_: Collection, set, category
 
 **Tag**:
@@ -28,8 +28,20 @@ _Avoid_: Vocab, vocabulary
 An Item for a set expression or sentence, such as お疲れ様です, with its Written Form, Reading and Meanings.
 _Avoid_: Sentence, expression
 
+**Term**:
+An Item for a word or name from a field of study, such as idempotent or mutex, with its Meanings. Use a Term when a Meaning fits in a sentence and is worth asking both ways.
+_Avoid_: Definition card, vocab
+
+**Concept**:
+An Item for a question to answer in your own words, such as how a TCP handshake works, with its Key Points. Use a Concept when an answer needs several points.
+_Avoid_: Essay, open question
+
+**Key Point**:
+One thing an answer to a Concept must cover. A Concept's Key Points change only when the learner asks.
+_Avoid_: Criterion, rubric, answer
+
 **Basic**:
-An Item with a free prompt and its accepted answers, for anything that is not Japanese.
+An Item with a free prompt and its accepted answers, for anything no other kind fits, such as a command, a piece of syntax or what a code snippet prints.
 _Avoid_: Plain card, custom
 
 **Written Form**:
@@ -41,18 +53,18 @@ How an Item is pronounced, written in kana. Romaji is never a Reading.
 _Avoid_: Pronunciation, furigana, romaji
 
 **Meaning**:
-What an Item means in English. An Item can have several.
+What an Item means in English. An Item can have several. A Term's Meanings say what the term is.
 _Avoid_: Translation, definition
 
 ## Studying
 
 **Card**:
-One direction of an Item that you are quizzed on, with its own schedule. Kanji has meaning and reading Cards. Word has meaning, reading and production Cards. Phrase has meaning, production and listening Cards. Basic has one Card.
+One direction of an Item that you are quizzed on, with its own schedule. Kanji has meaning and reading Cards. Word has meaning, reading and recall Cards. Phrase has meaning, recall and listening Cards. Term has meaning and recall Cards. Concept and Basic have one Card each.
 _Avoid_: Flashcard, prompt
 
-**Production Card**:
-A Card that shows a Meaning and asks for the Reading in kana.
-_Avoid_: Reverse card, recall card
+**Recall Card**:
+A Card that shows a Meaning and asks for the Item: its Reading in kana for a Word or Phrase, the term for a Term. The meaning Card is the other way round.
+_Avoid_: Production card, reverse card
 
 **Listening Card**:
 A Card for a Phrase that is heard but not shown, and asks for its Meaning.
@@ -78,7 +90,7 @@ One graded attempt at a Card, pass or fail. A Card's latest Review can be undone
 _Avoid_: Answer, attempt, rep
 
 **Grading**:
-Deciding whether a Review passes. The agent grades every Review; answers asking for a Reading must match it in kana exactly.
+Deciding whether a Review passes. The agent grades every Review; answers asking for a Reading must match it in kana exactly. A Concept answer passes only if it covers every Key Point and says nothing wrong.
 _Avoid_: Scoring, checking
 
 **Learning Card**:
