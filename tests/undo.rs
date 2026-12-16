@@ -3,7 +3,12 @@ mod common;
 use common::{Harness, TempDb, cards, word};
 use fsrs_mcp::{
     store::Store,
-    tools::{Direction::*, FindItemsParams, ReviewResult, Stage::*, UpdateItemParams},
+    tools::{
+        Direction::*,
+        FindItemsParams, ReviewResult,
+        Stage::{self, *},
+        UpdateItemParams,
+    },
 };
 
 /// Adds 犬 and passes its meaning Card three times, so it is past learning and due now. Returns the Card's id and its last Review.
@@ -20,6 +25,50 @@ async fn reviewed_dog(h: &Harness) -> (i64, ReviewResult) {
     }
     h.advance_to(&last);
     (id, last)
+}
+
+/// The first Card's SRS Stage and next due, from `find_items`.
+async fn card_status(h: &Harness) -> (Stage, Option<String>) {
+    let found = h.find_items(FindItemsParams::default()).await.unwrap();
+    let card = &found[0].cards[0];
+    (card.stage, card.due.clone())
+}
+
+/// A Card's stored schedule.
+#[derive(Debug, PartialEq)]
+struct CardRow {
+    due: i64,
+    interval_days: i64,
+    state: i64,
+    lapses: i64,
+    reps: i64,
+    stability: f64,
+    difficulty: f64,
+    last_review: i64,
+}
+
+/// Card `id`'s stored schedule, read straight from the database.
+fn card_row(db: &TempDb, id: i64) -> CardRow {
+    rusqlite::Connection::open(&db.0)
+        .unwrap()
+        .query_row(
+            "SELECT due, scheduled_days, state, lapses, reps, stability, difficulty, last_review
+             FROM cards WHERE id = ?1",
+            [id],
+            |r| {
+                Ok(CardRow {
+                    due: r.get(0)?,
+                    interval_days: r.get(1)?,
+                    state: r.get(2)?,
+                    lapses: r.get(3)?,
+                    reps: r.get(4)?,
+                    stability: r.get(5)?,
+                    difficulty: r.get(6)?,
+                    last_review: r.get(7)?,
+                })
+            },
+        )
+        .unwrap()
 }
 
 #[tokio::test]
@@ -42,42 +91,6 @@ async fn undoing_a_misgraded_fail_puts_the_card_back_as_it_was() {
     assert_eq!(undone.item, before.item);
     assert_eq!(undone.review_id, Some(before.review_id));
     assert_eq!(card_row(&db, id), row);
-}
-
-/// Card `id`'s stored schedule, read straight from the database.
-#[derive(Debug, PartialEq)]
-struct CardRow {
-    due: i64,
-    interval_days: i64,
-    state: i64,
-    lapses: i64,
-    reps: i64,
-    stability: f64,
-    difficulty: f64,
-    last_review: i64,
-}
-
-fn card_row(db: &TempDb, id: i64) -> CardRow {
-    rusqlite::Connection::open(&db.0)
-        .unwrap()
-        .query_row(
-            "SELECT due, scheduled_days, state, lapses, reps, stability, difficulty, last_review
-             FROM cards WHERE id = ?1",
-            [id],
-            |r| {
-                Ok(CardRow {
-                    due: r.get(0)?,
-                    interval_days: r.get(1)?,
-                    state: r.get(2)?,
-                    lapses: r.get(3)?,
-                    reps: r.get(4)?,
-                    stability: r.get(5)?,
-                    difficulty: r.get(6)?,
-                    last_review: r.get(7)?,
-                })
-            },
-        )
-        .unwrap()
 }
 
 #[tokio::test]
@@ -191,13 +204,6 @@ async fn only_a_cards_latest_review_can_be_undone_so_a_retry_fails() {
     let err = h.undo_review(latest.review_id).await.unwrap_err();
     assert_eq!(err, format!("unknown review id {}", latest.review_id));
     assert_eq!(card_status(&h).await, undone);
-}
-
-/// The first Card's SRS Stage and next due, from `find_items`.
-async fn card_status(h: &Harness) -> (fsrs_mcp::tools::Stage, Option<String>) {
-    let found = h.find_items(FindItemsParams::default()).await.unwrap();
-    let card = &found[0].cards[0];
-    (card.stage, card.due.clone())
 }
 
 #[tokio::test]
