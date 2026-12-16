@@ -4,12 +4,13 @@ use std::collections::BTreeMap;
 
 use chrono::{Duration, TimeZone, Utc};
 use chrono_tz::Tz;
-use common::{Harness, basic, config, kanji, phrase, word};
+use common::{Harness, basic, config, due, kanji, phrase, word};
 use fsrs_mcp::{
     config::Config,
     store::Store,
     tools::{AddedItem, Direction, Stats, StatsResult},
 };
+use serde_json::json;
 
 /// Adds Words "<deck> 1" to "<deck> n", written in kana, and returns each one's first Card id.
 async fn add(h: &Harness, deck: &str, n: usize) -> Vec<i64> {
@@ -192,5 +193,40 @@ async fn reviews_and_retention_are_broken_down_by_kind_and_direction() {
             ("production", 3, Some(1.0)),
             ("reading", 0, None)
         ]
+    );
+}
+
+/// Passes Card `id` `n` times, each time once it is due.
+async fn pass(h: &Harness, id: i64, n: usize) {
+    for _ in 0..n {
+        let r = h.review(id, true).await.unwrap();
+        h.advance(due(&r) - h.now());
+    }
+}
+
+#[tokio::test]
+async fn stages_count_cards_by_srs_stage_with_all_six_present() {
+    let h = Harness::new();
+    // Kana-only Words: a meaning and a production Card each.
+    let ids = add(&h, "kanji", 3).await;
+    pass(&h, ids[2], 3).await; // Beginner, Adept, then Seasoned
+    pass(&h, ids[1], 2).await; // Beginner, then Adept
+    h.review(ids[0], false).await.unwrap();
+    add(&h, "rust", 1).await;
+
+    let s = h.get_stats(None, None, None).await.unwrap();
+
+    let stages = |s: &Stats| serde_json::to_value(s).unwrap()["stages"].clone();
+    assert_eq!(
+        stages(&s.decks["kanji"]),
+        json!({"new": 3, "beginner": 1, "adept": 1, "seasoned": 1, "expert": 0, "master": 0})
+    );
+    assert_eq!(
+        stages(&s.total),
+        json!({"new": 5, "beginner": 1, "adept": 1, "seasoned": 1, "expert": 0, "master": 0})
+    );
+    assert_eq!(
+        stages(&s.directions["meaning"]),
+        json!({"new": 1, "beginner": 1, "adept": 1, "seasoned": 1, "expert": 0, "master": 0})
     );
 }

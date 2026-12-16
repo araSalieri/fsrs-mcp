@@ -426,6 +426,8 @@ pub struct Stats {
     pub reviews: i64,
     /// Passed Reviews divided by Reviews of Cards past learning, in the window. Null when there were none.
     pub retention: Option<f64>,
+    /// Cards in each SRS Stage now.
+    pub stages: StageCounts,
     #[serde(skip)]
     passed: i64,
     #[serde(skip)]
@@ -433,14 +435,38 @@ pub struct Stats {
 }
 
 impl Stats {
-    /// Counts one Card with these Reviews in the window.
-    pub(crate) fn add_card(&mut self, reviews: i64, passed: i64, past_learning: i64) {
+    /// Counts one Card in SRS Stage `stage` with these Reviews in the window.
+    pub(crate) fn add_card(&mut self, stage: Stage, reviews: i64, passed: i64, past_learning: i64) {
+        *self.stages.get_mut(stage) += 1;
         self.reviews += reviews;
         self.passed += passed;
         self.past_learning += past_learning;
         // From the summed counts, never an average of averages.
         self.retention =
             (self.past_learning > 0).then(|| self.passed as f64 / self.past_learning as f64);
+    }
+}
+
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct StageCounts {
+    pub new: i64,
+    pub beginner: i64,
+    pub adept: i64,
+    pub seasoned: i64,
+    pub expert: i64,
+    pub master: i64,
+}
+
+impl StageCounts {
+    fn get_mut(&mut self, stage: Stage) -> &mut i64 {
+        match stage {
+            Stage::New => &mut self.new,
+            Stage::Beginner => &mut self.beginner,
+            Stage::Adept => &mut self.adept,
+            Stage::Seasoned => &mut self.seasoned,
+            Stage::Expert => &mut self.expert,
+            Stage::Master => &mut self.master,
+        }
     }
 }
 

@@ -273,7 +273,8 @@ impl Store {
         // One row per Card, summed below.
         let mut stmt = conn.prepare(
             "SELECT i.deck, COALESCE(r.reviews, 0), COALESCE(r.passed, 0),
-                    COALESCE(r.past_learning, 0), i.kind, c.direction
+                    COALESCE(r.past_learning, 0), i.kind, c.direction,
+                    c.state, c.scheduled_days
              FROM cards c JOIN items i ON i.id = c.item_id LEFT JOIN (
                 SELECT card_id, COUNT(*) AS reviews,
                        SUM(state_before = :review AND pass) AS passed,
@@ -292,6 +293,7 @@ impl Store {
         let mut rows = stmt.query(args)?;
         let mut s = StatsResult::default();
         while let Some(r) = rows.next()? {
+            let stage = Stage::of(state(r.get(6)?), r.get(7)?);
             let counts = (r.get(1)?, r.get(2)?, r.get(3)?);
             for stats in [
                 &mut s.total,
@@ -299,7 +301,7 @@ impl Store {
                 s.kinds.entry(r.get(4)?).or_default(),
                 s.directions.entry(r.get(5)?).or_default(),
             ] {
-                stats.add_card(counts.0, counts.1, counts.2);
+                stats.add_card(stage, counts.0, counts.1, counts.2);
             }
         }
         Ok(s)
