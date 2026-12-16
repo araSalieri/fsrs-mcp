@@ -298,3 +298,38 @@ async fn struggling_cards_are_sorted_by_lapses_then_id_and_capped_at_10() {
     want.extend(ids[2..10].iter().map(|id| (*id, 3)));
     assert_eq!(got, want, "kanji11 is dropped");
 }
+
+#[tokio::test]
+async fn the_deck_and_tag_filters_narrow_every_count_and_struggling_cards() {
+    let h = Harness::new();
+    let mut tagged = word("たべる", "", &["to eat"]);
+    tagged.tags = vec!["n5".into()];
+    let a = h
+        .add_items("a", vec![tagged, word("のむ", "", &["to drink"])])
+        .await
+        .unwrap();
+    let b = add(&h, "b", 1).await[0];
+    let (a1, a2) = (a[0].cards[0].id, a[1].cards[0].id);
+    for id in [a1, a2, b] {
+        lapse(&h, id, 3).await;
+    }
+
+    let s = h.get_stats(None, Some(" b "), None).await.unwrap();
+    assert_eq!(rows(&s), [("b", 8, Some(0.0))]);
+    assert_eq!((s.total.reviews, s.total.stages.new), (8, 1));
+    assert_eq!(s.kinds["word"].reviews, 8);
+    assert_eq!(struggling(&s), [("b1", Direction::Meaning, 3)]);
+
+    let s = h.get_stats(None, None, Some("n5")).await.unwrap();
+    assert_eq!(rows(&s), [("a", 8, Some(0.0))]);
+    assert_eq!((s.total.reviews, s.total.stages.new), (8, 1));
+    assert_eq!(
+        by(&s.directions),
+        [("meaning", 8, Some(0.0)), ("production", 0, None)]
+    );
+    assert_eq!(struggling(&s), [("たべる", Direction::Meaning, 3)]);
+
+    let s = h.get_stats(None, None, Some("n3")).await.unwrap();
+    assert!(s.decks.is_empty() && s.kinds.is_empty() && s.struggling.is_empty());
+    assert_eq!(s.total.reviews, 0);
+}
