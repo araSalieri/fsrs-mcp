@@ -63,7 +63,8 @@ Retention is the share of passed Reviews of Cards past learning. Compare it with
 well below it means the Cards are too hard or the target too high, and a few Reviews say little. \
 A kind or direction well below the rest, such as listening or production, is a weak spot to point out. \
 Offer to drill the Struggling Cards, or to rewrite their Items with `update_item` (e.g. a clearer Meaning). \
-Filter by Deck or Tag to narrow every count.";
+Filter by Deck or Tag to narrow every count. \
+SRS Stages, the forecast and Struggling Cards leave out Suspended Items, while Reviews and Retention still count their past Reviews.";
 
 /// An Item's kind and the fields that kind needs, tagged by `kind`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -465,7 +466,7 @@ pub struct DeckSummary {
     pub items: i64,
     /// Items none of whose Cards has been reviewed.
     pub new_items: i64,
-    /// Reviewed Cards due now, not counting New Cards.
+    /// Reviewed Cards due now, not counting New Cards or Suspended Items.
     pub due: i64,
     /// New Items the Deck may introduce per day.
     pub new_per_day: i64,
@@ -495,9 +496,9 @@ pub struct Stats {
     pub reviews: i64,
     /// Passed Reviews divided by Reviews of Cards past learning, in the window. Null when there were none.
     pub retention: Option<f64>,
-    /// Cards in each SRS Stage now.
+    /// Cards in each SRS Stage now, leaving out Suspended Items.
     pub stages: StageCounts,
-    /// Cards due on each of the next 7 local days, today first. Today includes overdue Cards. New Cards are left out.
+    /// Cards due on each of the next 7 local days, today first. Today includes overdue Cards. New Cards and Suspended Items are left out.
     pub forecast: [i64; 7],
     #[serde(skip)]
     passed: i64,
@@ -506,16 +507,18 @@ pub struct Stats {
 }
 
 impl Stats {
-    /// Counts one Card in SRS Stage `stage`, due on forecast day `due_day` if any, with these Reviews in the window.
+    /// Counts one Card in SRS Stage `stage` if any, due on forecast day `due_day` if any, with these Reviews in the window.
     pub(crate) fn add_card(
         &mut self,
-        stage: Stage,
+        stage: Option<Stage>,
         due_day: Option<usize>,
         reviews: i64,
         passed: i64,
         past_learning: i64,
     ) {
-        *self.stages.get_mut(stage) += 1;
+        if let Some(stage) = stage {
+            *self.stages.get_mut(stage) += 1;
+        }
         if let Some(day) = due_day {
             self.forecast[day] += 1;
         }
@@ -561,7 +564,7 @@ pub struct StatsResult {
     pub kinds: BTreeMap<String, Stats>,
     /// Per Card direction, e.g. "listening".
     pub directions: BTreeMap<String, Stats>,
-    /// Up to 10 Struggling Cards matching the filters, most Lapses first.
+    /// Up to 10 Struggling Cards matching the filters, leaving out Suspended Items, most Lapses first.
     pub struggling: Vec<StrugglingCard>,
 }
 
@@ -801,7 +804,7 @@ The Deck does not need any Items yet. Takes effect right away, counting the Item
 
     #[tool(
         description = "List every Deck with its Item count, how many are New Items (none of their Cards reviewed), \
-how many reviewed Cards are due now, and its Daily New-Item Cap (`new_per_day`) with whether it is the Deck's own (`own`) or the default. \
+how many reviewed Cards are due now (leaving out Suspended Items), and its Daily New-Item Cap (`new_per_day`) with whether it is the Deck's own (`own`) or the default. \
 Change a Deck's cap with `set_deck_new_per_day`.",
         annotations(read_only_hint = true)
     )]

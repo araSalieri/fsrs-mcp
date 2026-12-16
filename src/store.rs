@@ -214,7 +214,7 @@ impl Store {
         let mut stmt = conn.prepare(&format!(
             "SELECT i.deck, COUNT(*), SUM({IS_NEW_ITEM}),
                     (SELECT COUNT(*) FROM cards c JOIN items t ON t.id = c.item_id
-                     WHERE t.deck = i.deck AND c.state != :new AND c.due <= :now),
+                     WHERE t.deck = i.deck AND NOT t.suspended AND c.state != :new AND c.due <= :now),
                     s.new_per_day
              FROM items i LEFT JOIN deck_settings s ON s.deck = i.deck
              GROUP BY i.deck ORDER BY i.deck"
@@ -422,7 +422,7 @@ impl Store {
         }))
     }
 
-    /// Stats over Cards in `deck` and with `tag`, counting Reviews since `since`. Forecast day `i` ends at `day_ends[i]`.
+    /// Stats over Cards in `deck` and with `tag`, counting Reviews since `since`, with Suspended Items left out of SRS Stages and the forecast. Forecast day `i` ends at `day_ends[i]`.
     pub fn stats(
         &self,
         deck: Option<&str>,
@@ -435,7 +435,7 @@ impl Store {
         let mut stmt = conn.prepare(&format!(
             "SELECT i.deck, COALESCE(r.reviews, 0), COALESCE(r.passed, 0),
                     COALESCE(r.past_learning, 0), i.kind, c.direction,
-                    c.state, c.scheduled_days, c.due
+                    c.state, c.scheduled_days, c.due, i.suspended
              FROM cards c JOIN items i ON i.id = c.item_id LEFT JOIN (
                 SELECT card_id, COUNT(*) AS reviews,
                        SUM(state_before = :review AND pass) AS passed,
@@ -454,13 +454,15 @@ impl Store {
         let mut s = StatsResult::default();
         while let Some(r) = rows.next()? {
             let fsrs_state = state(r.get(6)?);
-            let stage = Stage::of(fsrs_state, r.get(7)?);
+            // A Suspended Item's Cards count only toward Reviews and Retention.
+            let active = !r.get::<_, bool>(9)?;
+            let stage = active.then_some(Stage::of(fsrs_state, r.get(7)?));
             let due: i64 = r.get(8)?;
             // Overdue Cards fall in day 0, as it ends first.
             let due_day = day_ends
                 .iter()
                 .position(|end| due < end.timestamp())
-                .filter(|_| fsrs_state != State::New);
+                .filter(|_| active && fsrs_state != State::New);
             let (reviews, passed, past_learning) = (r.get(1)?, r.get(2)?, r.get(3)?);
             for stats in [
                 &mut s.total,
@@ -474,7 +476,7 @@ impl Store {
         Ok(s)
     }
 
-    /// Up to `STRUGGLING_MAX` Struggling Cards in `deck` and with `tag`, most Lapses first, then by id.
+    /// Up to `STRUGGLING_MAX` Struggling Cards in `deck` and with `tag`, never of a Suspended Item, most Lapses first, then by id.
     pub fn struggling(
         &self,
         deck: Option<&str>,
@@ -484,7 +486,7 @@ impl Store {
         let mut stmt = conn.prepare(&format!(
             "SELECT c.id, c.direction, c.lapses, i.id, i.deck, i.fields, i.tags
              FROM cards c JOIN items i ON i.id = c.item_id
-             WHERE c.lapses >= :min_lapses AND {IN_DECK_WITH_TAG}
+             WHERE c.lapses >= :min_lapses AND NOT i.suspended AND {IN_DECK_WITH_TAG}
              ORDER BY c.lapses DESC, c.id LIMIT :max"
         ))?;
         let args = named_params! {
