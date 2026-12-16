@@ -82,3 +82,41 @@ async fn get_due_stops_offering_new_items_once_todays_count_reaches_the_cap() {
     h.review(items[2].cards[0].id, true).await.unwrap();
     assert!(h.get_due(None, None).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn the_count_resets_at_local_midnight_and_other_cards_do_not_count() {
+    let h = harness(Tz::Asia__Jakarta);
+    let items = add(&h, "japanese", 6).await;
+    // 16:30 UTC on Jan 1 is 23:30 on Jan 1 in Jakarta.
+    h.advance(Duration::minutes(4 * 60 + 30));
+    for item in &items[..3] {
+        h.review(item.cards[0].id, true).await.unwrap();
+    }
+    assert!(h.get_due(None, None).await.unwrap().is_empty());
+
+    // 17:30 UTC, still Jan 1 in UTC, is 00:30 on Jan 2 in Jakarta: a new day.
+    h.advance(Duration::hours(1));
+    assert_eq!(
+        h.now(),
+        Utc.with_ymd_and_hms(2026, 1, 1, 17, 30, 0).unwrap()
+    );
+    let due = h.get_due(None, Some(100)).await.unwrap();
+    assert_eq!(
+        cards(&due)[3..],
+        [
+            ("japanese 1", Production),
+            ("japanese 2", Production),
+            ("japanese 3", Production),
+            ("japanese 4", Meaning),
+            ("japanese 5", Meaning),
+            ("japanese 6", Meaning),
+        ]
+    );
+
+    for item in &items[..3] {
+        h.review(item.cards[1].id, true).await.unwrap();
+    }
+    h.review(items[3].cards[0].id, true).await.unwrap();
+    let due = h.get_due(None, Some(100)).await.unwrap();
+    assert_eq!(forms(&due), ["japanese 5", "japanese 6"]);
+}
