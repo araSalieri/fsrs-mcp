@@ -160,6 +160,14 @@ impl ItemFields {
                 if on_readings.is_empty() && kun_readings.is_empty() {
                     return Err("needs at least one on or kun reading");
                 }
+                if !on_readings.iter().all(|r| is_reading(r, false)) {
+                    return Err(KANA);
+                }
+                if !kun_readings.iter().all(|r| is_reading(r, true)) {
+                    return Err(
+                        "kun readings must be kana only, with an optional dot before the okurigana, never romaji",
+                    );
+                }
                 Ok(())
             }
             Self::Word {
@@ -185,6 +193,9 @@ impl ItemFields {
                         return Err("needs a reading in kana, as the written form is not all kana");
                     }
                     *reading = Some(written_form.clone());
+                }
+                if !reading.as_deref().is_some_and(|r| is_reading(r, false)) {
+                    return Err(KANA);
                 }
                 Ok(())
             }
@@ -362,6 +373,7 @@ fn trim(s: &mut String) {
     *s = s.trim().to_string();
 }
 
+const KANA: &str = "readings must be kana only, never romaji";
 const MEANINGS: &str = "needs at least one meaning, and no meaning may be empty";
 
 /// Trims every entry and rejects an empty list or an empty entry with `err`.
@@ -385,6 +397,11 @@ fn clean_deck(deck: &mut String) -> Result<(), &'static str> {
 /// A CJK ideograph, or the repeat mark 々.
 fn is_kanji(c: char) -> bool {
     matches!(c, '\u{3005}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}')
+}
+
+/// Kana, or also a dot marking okurigana when `dots`, with at least one kana.
+fn is_reading(r: &str, dots: bool) -> bool {
+    r.chars().any(is_kana) && r.chars().all(|c| is_kana(c) || dots && c == '.')
 }
 
 /// Hiragana or katakana, including the long-vowel mark ー.

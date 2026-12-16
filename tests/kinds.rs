@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Harness, basic, cards, kanji, phrase};
+use common::{Harness, basic, cards, kanji, phrase, word};
 use fsrs_mcp::tools::Direction::*;
 
 #[tokio::test]
@@ -100,4 +100,39 @@ async fn a_basic_item_needs_a_prompt_and_an_answer() {
         let err = h.add_items("rust", vec![item]).await.unwrap_err();
         assert!(err.starts_with("item 1:"), "{err}");
     }
+}
+
+#[tokio::test]
+async fn readings_must_be_kana_and_a_kanji_one_kanji_or_the_whole_call_is_refused() {
+    let h = Harness::new();
+
+    for item in [
+        word("食べる", "taberu", &["to eat"]),
+        word("食べる", "た.べる", &["to eat"]),
+        word("食べる", "たべる!", &["to eat"]),
+        phrase("お疲れ様です", "otsukaresama", &["thanks"]),
+        kanji("食", &["shoku"], &[], &["eat"]),
+        kanji("食", &["ショ.ク"], &[], &["eat"]),
+        kanji("食", &[], &["ta.beru"], &["eat"]),
+        kanji("食", &[" "], &[], &["eat"]),
+        kanji("食", &[], &[], &["eat"]),
+        kanji("食", &["ショク"], &[], &[]),
+        kanji("食べ", &["ショク"], &[], &["eat"]),
+        kanji("た", &["タ"], &[], &["field"]),
+    ] {
+        let ok = word("ねこ", "", &["cat"]);
+        let err = h.add_items("japanese", vec![ok, item]).await.unwrap_err();
+        assert!(err.starts_with("item 2:"), "{err}");
+    }
+    assert!(h.get_due(None, None).await.unwrap().is_empty());
+
+    h.add_items(
+        "japanese",
+        vec![
+            kanji("々", &["ノ"], &[], &["repeat mark"]),
+            word("ラーメン", "らーめん", &["ramen"]),
+        ],
+    )
+    .await
+    .unwrap();
 }
