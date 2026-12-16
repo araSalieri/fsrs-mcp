@@ -1,8 +1,10 @@
 mod common;
 
 use chrono::{Duration, TimeZone, Utc};
-use common::{Harness, cards, word};
+use chrono_tz::Tz;
+use common::{Harness, cards, config, word};
 use fsrs_mcp::tools::{Direction::*, Stage::*};
+use fsrs_mcp::{config::Config, store::Store};
 
 #[tokio::test]
 async fn reviewing_a_card_holds_its_sibling_cards_until_local_midnight() {
@@ -78,5 +80,48 @@ async fn the_hold_covers_due_reviews_and_learning_cards() {
             ("食べる", Meaning),
             ("食べる", Production)
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_card_failed_today_comes_back_the_same_day() {
+    let h = Harness::new();
+    let added = h
+        .add_items("japanese", vec![word("犬", "いぬ", &["dog"])])
+        .await
+        .unwrap();
+
+    let r = h.review(added[0].cards[0].id, false).await.unwrap();
+
+    h.advance_to(&r);
+    let due = h.get_due(None, None).await.unwrap();
+    assert_eq!(cards(&due), [("犬", Meaning)]);
+    assert_eq!(due[0].stage, Beginner);
+}
+
+#[tokio::test]
+async fn the_hold_ends_at_midnight_in_tz_not_utc() {
+    let h = Harness::with(
+        Store::open_in_memory().unwrap(),
+        Config {
+            tz: Tz::Asia__Jakarta,
+            ..config()
+        },
+    );
+    let added = h
+        .add_items("japanese", vec![word("犬", "いぬ", &["dog"])])
+        .await
+        .unwrap();
+    // 16:30 UTC on Jan 1 is 23:30 on Jan 1 in Jakarta.
+    h.advance(Duration::minutes(4 * 60 + 30));
+    h.review(added[0].cards[0].id, true).await.unwrap();
+    assert!(h.get_due(None, None).await.unwrap().is_empty());
+
+    // 17:00 UTC, still Jan 1 in UTC, is midnight on Jan 2 in Jakarta.
+    h.advance(Duration::minutes(30));
+    let due = h.get_due(None, None).await.unwrap();
+    assert_eq!(
+        cards(&due),
+        [("犬", Meaning), ("犬", Reading), ("犬", Production)]
     );
 }
