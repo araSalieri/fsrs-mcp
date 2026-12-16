@@ -1,9 +1,15 @@
 mod common;
 
+use std::collections::BTreeMap;
+
 use chrono::{Duration, TimeZone, Utc};
 use chrono_tz::Tz;
-use common::{Harness, config, word};
-use fsrs_mcp::{config::Config, store::Store, tools::StatsResult};
+use common::{Harness, basic, config, kanji, phrase, word};
+use fsrs_mcp::{
+    config::Config,
+    store::Store,
+    tools::{AddedItem, Direction, Stats, StatsResult},
+};
 
 /// Adds Words "<deck> 1" to "<deck> n", written in kana, and returns each one's first Card id.
 async fn add(h: &Harness, deck: &str, n: usize) -> Vec<i64> {
@@ -126,4 +132,65 @@ async fn retention_counts_only_reviews_of_cards_past_learning() {
     );
     // 2 passed of 3, not the average of 0.5 and 1.0.
     assert_eq!((s.total.reviews, s.total.retention), (9, Some(2.0 / 3.0)));
+}
+
+/// The id of `item`'s Card in `direction`.
+fn card(item: &AddedItem, direction: Direction) -> i64 {
+    item.cards
+        .iter()
+        .find(|c| c.direction == direction)
+        .unwrap()
+        .id
+}
+
+/// Each group as (name, reviews, retention).
+fn by<'a>(groups: &'a BTreeMap<String, Stats>) -> Vec<(&'a str, i64, Option<f64>)> {
+    groups
+        .iter()
+        .map(|(name, s)| (name.as_str(), s.reviews, s.retention))
+        .collect()
+}
+
+#[tokio::test]
+async fn reviews_and_retention_are_broken_down_by_kind_and_direction() {
+    let h = Harness::new();
+    let items = vec![
+        word("食べる", "たべる", &["to eat"]),
+        phrase(
+            "お疲れ様です",
+            "おつかれさまです",
+            &["thanks for your work"],
+        ),
+        kanji("食", &["ショク"], &[], &["eat"]),
+        basic("Capital of France?", &["Paris"]),
+    ];
+    let added = h.add_items("japanese", items).await.unwrap();
+    let production = card(&added[0], Direction::Production);
+    let listening = card(&added[1], Direction::Listening);
+    graduate(&h, production).await;
+    h.review(production, true).await.unwrap();
+    graduate(&h, listening).await;
+    h.review(listening, false).await.unwrap();
+
+    let s = h.get_stats(None, None, None).await.unwrap();
+
+    assert_eq!(
+        by(&s.kinds),
+        [
+            ("basic", 0, None),
+            ("kanji", 0, None),
+            ("phrase", 3, Some(0.0)),
+            ("word", 3, Some(1.0))
+        ]
+    );
+    assert_eq!(
+        by(&s.directions),
+        [
+            ("basic", 0, None),
+            ("listening", 3, Some(0.0)),
+            ("meaning", 0, None),
+            ("production", 3, Some(1.0)),
+            ("reading", 0, None)
+        ]
+    );
 }

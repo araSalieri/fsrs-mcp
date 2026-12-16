@@ -450,6 +450,10 @@ pub struct StatsResult {
     pub decks: BTreeMap<String, Stats>,
     /// Over every Card matching the filters.
     pub total: Stats,
+    /// Per Item kind, e.g. "word".
+    pub kinds: BTreeMap<String, Stats>,
+    /// Per Card direction, e.g. "listening".
+    pub directions: BTreeMap<String, Stats>,
 }
 
 /// The MCP tool handler. `clock` gives "now", so tests can control time.
