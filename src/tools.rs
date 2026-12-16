@@ -33,7 +33,7 @@ macro_rules! quiz_rules {
 You grade: pass or fail, then call `review`. \
 For a meaning or listening Card, pass an answer that means the same: \"eat\" passes for \"to eat\", but a different Meaning fails. \
 A reading answer, or a recall answer for a Word or Phrase, must match the kana exactly, and romaji fails. \
-On a Term's recall Card the term passes ignoring case, and so does its common abbreviation or expansion (\"TCP\" for \"Transmission Control Protocol\"); a different term that also fits fails, and tell the learner it is close. \
+On a Term's recall Card the term passes ignoring case, and so does its common abbreviation or expansion (\"TCP\" for \"Transmission Control Protocol\"); a different term that also fits fails; tell the learner it is close. Never add an abbreviation or expansion to the Term. \
 A concept answer passes only if it covers every Key Point, in any wording, and says nothing wrong; after grading, show any Key Point it missed and any wrong statement. Never add or change Key Points during a quiz, only when the learner asks. \
 A basic answer passes if it means or does the same as an accepted answer: `git reset HEAD~1 --soft` passes for `git reset --soft HEAD~1`. \
 \"I don't know\" is a fail. \
