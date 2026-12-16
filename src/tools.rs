@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use rmcp::{
     Json, ServerHandler, handler::server::wrapper::Parameters, tool, tool_handler, tool_router,
 };
+use rs_fsrs::{FSRS, Rating, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -19,15 +20,38 @@ const ADD_ITEMS: &str = "Add Items to learn to a deck (the deck is created if ne
 An Item with the same deck, kind and written form (or prompt) as an existing one is refused. \
 If any Item is invalid nothing is added and the error names the Item. Returns each Item with its id and Cards.";
 
-const GET_DUE: &str = "Get the Cards to quiz now: new Cards in the order their Items were added. \
-Each Card has its id, direction, its Item (id, kind, deck, tags and fields) and its accepted answers. Directions: \
+// A macro, not a const, so `concat!` can put the rules into both quiz tools.
+macro_rules! quiz_rules {
+    () => {
+        "Quiz rules: ask one Card at a time and never show the answers before the learner answers. \
+You grade: pass or fail, then call `review`. \
+For a meaning, judge meanings sensibly: \"eat\" passes for \"to eat\", but a different meaning fails. \
+A reading or production answer must match the kana exactly, and romaji fails. \
+\"I don't know\" is a fail. \
+If the learner gave a correct meaning that is not listed, add it to the Item with `update_item` and pass; never pass a wrong answer."
+    };
+}
+
+const GET_DUE: &str = concat!(
+    "Get the Cards to quiz now: due reviews and Learning Cards, oldest due first, then new Cards in the order their Items were added. \
+Each Card has its id, direction, its Item (id, kind, deck, tags and fields), its accepted answers and its SRS Stage (new, beginner, adept, seasoned, expert, master). \
+Directions: \
 meaning shows the written form and asks for a meaning; \
 reading shows the written form and asks for the reading in kana (for a kanji, any on or kun reading passes); \
 production shows a meaning and asks for the reading in kana; \
 listening is for a phrase: play its reading with text-to-speech, do not show its text, and ask what it means; show the text only after the answer; \
 basic shows the prompt and asks for an answer. \
-The answers are for grading only, never show them before the learner answers. \
-Filter by deck or tag for a focused session. `limit` defaults to 10, at most 100.";
+The answers are for grading only. \
+Filter by deck or tag for a focused session. `limit` defaults to 10, at most 100. ",
+    quiz_rules!()
+);
+
+const REVIEW: &str = concat!(
+    "Record the learner's answer to a Card as pass or fail, and schedule its next review. \
+Returns when the Card is next due, the interval until then, its Item, the accepted answers to show the learner now, \
+and the Card's SRS Stage after this review, e.g. to tell the learner it is now adept. ",
+    quiz_rules!()
+);
 
 /// An Item's kind and the fields that kind needs, tagged by `kind`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -322,6 +346,39 @@ pub struct DueCard {
     pub item: Item,
     /// For grading only. Never show these before the learner answers.
     pub answers: Vec<String>,
+    pub stage: Stage,
+}
+
+/// How far along a Card is, read from its current interval. A label only: FSRS decides when the Card comes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    /// Never reviewed.
+    New,
+    /// Learning or relearning, or an interval under 2 days.
+    Beginner,
+    /// 2 to 13 days.
+    Adept,
+    /// 14 to 119 days.
+    Seasoned,
+    /// 120 to 179 days.
+    Expert,
+    /// 180 days or more.
+    Master,
+}
+
+impl Stage {
+    /// The Stage of a Card in FSRS `state` with an interval of `scheduled_days`.
+    pub fn of(state: State, scheduled_days: i64) -> Self {
+        match (state, scheduled_days) {
+            (State::New, _) => Self::New,
+            (State::Learning | State::Relearning, _) | (_, ..2) => Self::Beginner,
+            (_, 2..14) => Self::Adept,
+            (_, 14..120) => Self::Seasoned,
+            (_, 120..180) => Self::Expert,
+            _ => Self::Master,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -329,12 +386,32 @@ pub struct DueCards {
     pub cards: Vec<DueCard>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReviewParams {
+    /// The Card's id from `get_due`.
+    pub card_id: i64,
+    /// True if the learner's answer is correct under the quiz rules.
+    pub pass: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReviewResult {
+    /// When the Card is next due, UTC, RFC 3339.
+    pub due: String,
+    /// Time until the Card is due, e.g. "10 minutes" or "4 days".
+    pub interval: String,
+    pub item: Item,
+    /// Show these to the learner now.
+    pub answers: Vec<String>,
+    /// The Card's SRS Stage after this Review.
+    pub stage: Stage,
+}
+
 /// The MCP tool handler. `clock` gives "now", so tests can control time.
 #[derive(Clone)]
 pub struct Tools {
     store: Arc<Store>,
     clock: Clock,
-    #[allow(dead_code)] // Read by the review and cap tools.
     config: Arc<Config>,
 }
 
@@ -396,10 +473,48 @@ impl Tools {
                 p.deck.as_deref().map(str::trim),
                 p.tag.as_deref().map(str::trim),
                 limit,
+                (self.clock)(),
             )
             .map_err(|e| e.to_string())?;
         Ok(Json(DueCards { cards }))
     }
+
+    #[tool(description = REVIEW, annotations(destructive_hint = false))]
+    pub async fn review(
+        &self,
+        Parameters(p): Parameters<ReviewParams>,
+    ) -> Result<Json<ReviewResult>, String> {
+        let fsrs = FSRS::new(rs_fsrs::Parameters {
+            request_retention: self.config.desired_retention,
+            ..Default::default()
+        });
+        let rating = if p.pass { Rating::Good } else { Rating::Again };
+        let now = (self.clock)();
+        let (card, direction, item) = self
+            .store
+            .review(p.card_id, &fsrs, rating, now)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("unknown card id {}", p.card_id))?;
+        Ok(Json(ReviewResult {
+            due: card.due.to_rfc3339_opts(SecondsFormat::Secs, true),
+            interval: interval_text(card.due - now),
+            answers: item.fields.answers(direction),
+            item,
+            stage: Stage::of(card.state, card.scheduled_days),
+        }))
+    }
+}
+
+/// A duration in the largest whole unit, e.g. "10 minutes", "1 day".
+fn interval_text(d: TimeDelta) -> String {
+    let (n, unit) = if d < TimeDelta::hours(1) {
+        (d.num_minutes(), "minute")
+    } else if d < TimeDelta::days(1) {
+        (d.num_hours(), "hour")
+    } else {
+        (d.num_days(), "day")
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
 fn trim(s: &mut String) {

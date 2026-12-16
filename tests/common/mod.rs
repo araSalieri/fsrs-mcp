@@ -9,7 +9,8 @@ use fsrs_mcp::{
     config::Config,
     store::Store,
     tools::{
-        AddItemsParams, AddedItem, Direction, DueCard, GetDueParams, ItemFields, NewItem, Tools,
+        AddItemsParams, AddedItem, Direction, DueCard, GetDueParams, ItemFields, NewItem,
+        ReviewParams, ReviewResult, Tools,
     },
 };
 use rmcp::{Json, handler::server::wrapper::Parameters};
@@ -93,6 +94,22 @@ impl Harness {
             .await
             .map(|Json(r)| r.cards)
     }
+    pub async fn review(&self, card_id: i64, pass: bool) -> Result<ReviewResult, String> {
+        self.tools
+            .review(Parameters(ReviewParams { card_id, pass }))
+            .await
+            .map(|Json(r)| r)
+    }
+
+    /// Moves the clock to when a reviewed Card is next due.
+    pub fn advance_to(&self, r: &ReviewResult) {
+        *self.now.lock().unwrap() = due(r);
+    }
+}
+
+/// When a reviewed Card is next due.
+pub fn due(r: &ReviewResult) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(&r.due).unwrap().into()
 }
 
 /// The defaults `Config::from_env` would give, with a test token.

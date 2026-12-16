@@ -1,10 +1,10 @@
 use std::{path::Path, sync::Mutex};
 
 use chrono::{DateTime, Utc};
-use rs_fsrs::State;
-use rusqlite::{Connection, OptionalExtension, named_params, params};
+use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
+use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
-use crate::tools::{AddedItem, CardRef, Direction, DueCard, Item, ItemFields, NewItem};
+use crate::tools::{AddedItem, CardRef, Direction, DueCard, Item, NewItem, Stage};
 
 /// The `state` column value of a never reviewed Card.
 const STATE_NEW: i64 = State::New as i64;
@@ -155,39 +155,145 @@ impl Store {
             .optional()
     }
 
-    /// Cards to quiz now, optionally only in `deck` and with `tag`: New Cards in the order their Items were added.
+    /// Cards to quiz now, optionally only in `deck` and with `tag`: reviewed Cards due at or before `now`, oldest due first, then New Cards in the order their Items were added.
     pub fn due_cards(
         &self,
         deck: Option<&str>,
         tag: Option<&str>,
         limit: u32,
+        now: DateTime<Utc>,
     ) -> rusqlite::Result<Vec<DueCard>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT c.id, c.direction, i.id, i.deck, i.fields, i.tags
+            "SELECT c.id, c.direction, i.id, i.deck, i.fields, i.tags, c.state, c.scheduled_days
              FROM cards c JOIN items i ON i.id = c.item_id
-             WHERE c.state = :new AND (:deck IS NULL OR i.deck = :deck)
+             WHERE (c.state = :new OR c.due <= :now) AND (:deck IS NULL OR i.deck = :deck)
                AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))
-             ORDER BY i.created_at, i.id, c.id
+             ORDER BY c.state = :new, CASE WHEN c.state = :new THEN i.created_at ELSE c.due END,
+                      i.id, c.id
              LIMIT :limit",
         )?;
-        let args = named_params! { ":deck": deck, ":tag": tag, ":limit": limit, ":new": STATE_NEW };
+        let args = named_params! {
+            ":deck": deck,
+            ":tag": tag,
+            ":limit": limit,
+            ":now": now.timestamp(),
+            ":new": STATE_NEW,
+        };
         stmt.query_map(args, |r| {
             let direction = Direction::parse(&r.get::<_, String>(1)?);
-            let fields: ItemFields = from_json(&r.get::<_, String>(4)?);
+            let item = item(r, 2)?;
             Ok(DueCard {
                 id: r.get(0)?,
                 direction,
-                answers: fields.answers(direction),
-                item: Item {
-                    id: r.get(2)?,
-                    deck: r.get(3)?,
-                    fields,
-                    tags: from_json(&r.get::<_, String>(5)?),
-                },
+                answers: item.fields.answers(direction),
+                item,
+                stage: Stage::of(state(r.get(6)?), r.get(7)?),
             })
         })?
         .collect()
+    }
+
+    /// Schedules Card `id` with `rating` and records the Review, all or nothing. Returns the rescheduled Card with its direction and Item, or None if there is no such Card.
+    pub fn review(
+        &self,
+        id: i64,
+        fsrs: &FSRS,
+        rating: Rating,
+        now: DateTime<Utc>,
+    ) -> rusqlite::Result<Option<(FsrsCard, Direction, Item)>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let Some((card, direction, item)) = tx
+            .query_row(
+                "SELECT c.due, c.stability, c.difficulty, c.elapsed_days, c.scheduled_days,
+                        c.reps, c.lapses, c.state, c.last_review, c.direction,
+                        i.id, i.deck, i.fields, i.tags
+                 FROM cards c JOIN items i ON i.id = c.item_id WHERE c.id = ?1",
+                [id],
+                |r| {
+                    Ok((
+                        fsrs_card(r)?,
+                        Direction::parse(&r.get::<_, String>(9)?),
+                        item(r, 10)?,
+                    ))
+                },
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let next = fsrs.next(card.clone(), now, rating).card;
+        tx.execute(
+            "UPDATE cards SET due = ?2, stability = ?3, difficulty = ?4, elapsed_days = ?5,
+                scheduled_days = ?6, reps = ?7, lapses = ?8, state = ?9, last_review = ?10
+             WHERE id = ?1",
+            params![
+                id,
+                next.due.timestamp(),
+                next.stability,
+                next.difficulty,
+                next.elapsed_days,
+                next.scheduled_days,
+                next.reps,
+                next.lapses,
+                next.state as i64,
+                next.last_review.timestamp()
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO reviews (card_id, reviewed_at, pass, state_before, state_after,
+                elapsed_days, scheduled_days_before, scheduled_days_after)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                id,
+                now.timestamp(),
+                rating != Rating::Again,
+                card.state as i64,
+                next.state as i64,
+                next.elapsed_days,
+                card.scheduled_days,
+                next.scheduled_days
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Some((next, direction, item)))
+    }
+}
+
+/// Reads columns `id, deck, fields, tags` of `items`, from column `at`.
+fn item(r: &Row, at: usize) -> rusqlite::Result<Item> {
+    Ok(Item {
+        id: r.get(at)?,
+        deck: r.get(at + 1)?,
+        fields: from_json(&r.get::<_, String>(at + 2)?),
+        tags: from_json(&r.get::<_, String>(at + 3)?),
+    })
+}
+
+/// Reads the first nine columns, in `cards` order from `due`, as an rs-fsrs Card.
+fn fsrs_card(r: &Row) -> rusqlite::Result<FsrsCard> {
+    let time = |i| r.get(i).map(|t| DateTime::from_timestamp(t, 0).unwrap());
+    Ok(FsrsCard {
+        due: time(0)?,
+        stability: r.get(1)?,
+        difficulty: r.get(2)?,
+        elapsed_days: r.get(3)?,
+        scheduled_days: r.get(4)?,
+        reps: r.get(5)?,
+        lapses: r.get(6)?,
+        state: state(r.get(7)?),
+        last_review: time(8)?,
+    })
+}
+
+/// The rs-fsrs state stored as `v` in a `state` column.
+fn state(v: i64) -> State {
+    match v {
+        STATE_NEW => State::New,
+        1 => State::Learning,
+        2 => State::Review,
+        _ => State::Relearning,
     }
 }
 
