@@ -385,7 +385,7 @@ impl Store {
     pub fn undo_review(&self, id: i64) -> rusqlite::Result<Result<UndoResult, UndoRefusal>> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        let Some((card_id, before, later)) = tx
+        let Some((card_id, before, has_later_review)) = tx
             .query_row(
                 "SELECT r.due_before, r.stability_before, r.difficulty_before,
                         r.elapsed_days_before, r.scheduled_days_before, r.reps_before,
@@ -409,7 +409,7 @@ impl Store {
         let Some(before) = before else {
             return Ok(Err(UndoRefusal::RecordedBeforeUndo));
         };
-        if later {
+        if has_later_review {
             return Ok(Err(UndoRefusal::NotLatest));
         }
         set_card(&tx, card_id, &before)?;
