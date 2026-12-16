@@ -17,14 +17,33 @@ A word: `kind` \"word\", its `written_form` (e.g. \"食べる\"), its `reading` 
 A word written with kanji gets meaning, reading and production Cards; a word written only in kana gets meaning and production Cards. \
 If any Item is invalid nothing is added and the error names the Item. Returns each Item with its id and Cards.";
 
-const GET_DUE: &str = "Get the Cards to quiz now: new Cards in the order their Items were added. \
-Each Card has its id, direction, its Item (id, kind, deck, tags and fields) and its accepted answers. \
-Directions: meaning shows the written form and asks for a meaning; reading shows the written form and asks for the reading in kana; production shows a meaning and asks for the reading in kana. \
-The answers are for grading only, never show them before the learner answers. \
-Filter by deck for a focused session. `limit` defaults to 10, at most 100.";
+// A macro, not a const, so `concat!` can put the rules into both quiz tools.
+macro_rules! quiz_rules {
+    () => {
+        "Quiz rules: ask one Card at a time and never show the answers before the learner answers. \
+You grade: pass or fail, then call `review`. \
+For a meaning, judge meanings sensibly: \"eat\" passes for \"to eat\", but a different meaning fails. \
+A reading or production answer must match the kana exactly, and romaji fails. \
+\"I don't know\" is a fail. \
+If the learner gave a correct meaning that is not listed, add it to the Item with `update_item` and pass; never pass a wrong answer."
+    };
+}
 
-const REVIEW: &str = "Record the learner's answer to a Card as pass or fail, and schedule its next review. \
-Returns when the Card is next due, the interval until then, its Item and the accepted answers to show the learner.";
+const GET_DUE: &str = concat!(
+    "Get the Cards to quiz now: due reviews and Learning Cards, oldest due first, then new Cards in the order their Items were added. \
+Each Card has its id, direction, its Item (id, kind, deck, tags and fields), its accepted answers and its SRS Stage (new, beginner, adept, seasoned, expert, master). \
+Directions: meaning shows the written form and asks for a meaning; reading shows the written form and asks for the reading in kana; production shows a meaning and asks for the reading in kana. \
+The answers are for grading only. \
+Filter by deck for a focused session. `limit` defaults to 10, at most 100. ",
+    quiz_rules!()
+);
+
+const REVIEW: &str = concat!(
+    "Record the learner's answer to a Card as pass or fail, and schedule its next review. \
+Returns when the Card is next due, the interval until then, its Item, the accepted answers to show the learner now, \
+and the Card's SRS Stage after this review, e.g. to tell the learner it is now adept. ",
+    quiz_rules!()
+);
 
 /// An Item's kind and the fields that kind needs, tagged by `kind`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

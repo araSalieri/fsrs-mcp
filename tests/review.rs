@@ -5,7 +5,7 @@ use common::{Harness, cards, config, due, word};
 use fsrs_mcp::{
     config::Config,
     store::Store,
-    tools::{Direction::Meaning, Stage::*},
+    tools::{Direction::Meaning, Stage::*, Tools},
 };
 
 /// Adds 犬 and returns its meaning Card's id.
@@ -175,4 +175,23 @@ async fn due_cards_carry_their_srs_stage() {
         .collect();
     assert_eq!(due[0].id, id);
     assert_eq!(stages, ["adept", "new", "new"]);
+}
+
+#[test]
+fn both_quiz_tools_carry_the_quiz_rules() {
+    for tool in [Tools::get_due_tool_attr(), Tools::review_tool_attr()] {
+        let d = tool.description.unwrap();
+        for rule in [
+            "never show the answers before the learner answers",
+            "You grade",
+            "judge meanings sensibly",
+            "must match the kana exactly",
+            "romaji fails",
+            "\"I don't know\" is a fail",
+            "`update_item`",
+            "never pass a wrong answer",
+        ] {
+            assert!(d.contains(rule), "{} lacks {rule:?}", tool.name);
+        }
+    }
 }
