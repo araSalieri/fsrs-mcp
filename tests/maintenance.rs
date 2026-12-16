@@ -465,6 +465,33 @@ async fn updates_are_validated_like_add_items_and_change_nothing_when_refused() 
 }
 
 #[tokio::test]
+async fn retagging_an_item_moves_it_between_tag_filters_in_get_due_and_stats() {
+    let h = Harness::new();
+    let mut tagged = word("ねこ", "", &["cat"]);
+    tagged.tags = strings(&["n4"]);
+    let id = h.add_items("japanese", vec![tagged]).await.unwrap()[0]
+        .item
+        .id;
+
+    h.update_item(UpdateItemParams {
+        tags: Some(strings(&["n5"])),
+        ..update(id)
+    })
+    .await
+    .unwrap();
+
+    for (tag, due, cards) in [("n4", 0, 0), ("n5", 1, 2)] {
+        assert_eq!(
+            h.get_due_tagged(None, tag).await.unwrap().len(),
+            due,
+            "{tag}"
+        );
+        let stats = h.get_stats(None, None, Some(tag)).await.unwrap();
+        assert_eq!(stats.total.stages.new, cards, "{tag}");
+    }
+}
+
+#[tokio::test]
 async fn tags_are_trimmed_on_add_and_update() {
     let h = Harness::new();
     let mut tagged = word("食べる", "たべる", &["to eat"]);
