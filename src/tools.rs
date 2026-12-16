@@ -407,6 +407,43 @@ pub struct ReviewResult {
     pub stage: Stage,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FindItemsParams {
+    /// Text to find in the written form, reading, meanings, or a basic prompt and answers, ignoring case. Omit to list every Item.
+    pub query: Option<String>,
+    /// Only Items in this deck.
+    pub deck: Option<String>,
+    /// Only Items of this kind: "kanji", "word", "phrase" or "basic".
+    pub kind: Option<String>,
+    /// Only Items with this tag.
+    pub tag: Option<String>,
+    /// How many Items to return, default 20, at most 100.
+    pub limit: Option<u32>,
+}
+
+/// One of an Item's Cards and how far along it is.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CardStatus {
+    pub id: i64,
+    pub direction: Direction,
+    pub stage: Stage,
+    /// When the Card is next due, UTC, RFC 3339. Null while it is new.
+    pub due: Option<String>,
+}
+
+/// An Item with each of its Cards.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ItemCards {
+    #[serde(flatten)]
+    pub item: Item,
+    pub cards: Vec<CardStatus>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FoundItems {
+    pub items: Vec<ItemCards>,
+}
+
 /// The MCP tool handler. `clock` gives "now", so tests can control time.
 #[derive(Clone)]
 pub struct Tools {
@@ -503,6 +540,27 @@ impl Tools {
             stage: Stage::of(card.state, card.scheduled_days),
         }))
     }
+
+    #[tool(
+        description = "Find Items by text in their written form, reading, meanings, or a basic prompt and answers, ignoring case, to get their ids for `update_item` or `delete_item`. Filter by deck, kind or tag. Returns each Item with its Cards' SRS Stage and next due, oldest Item first.",
+        annotations(read_only_hint = true)
+    )]
+    pub async fn find_items(
+        &self,
+        Parameters(p): Parameters<FindItemsParams>,
+    ) -> Result<Json<FoundItems>, String> {
+        let items = self
+            .store
+            .find_items(
+                trimmed(&p.query),
+                trimmed(&p.deck),
+                trimmed(&p.kind),
+                trimmed(&p.tag),
+                p.limit.unwrap_or(20).min(100),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(Json(FoundItems { items }))
+    }
 }
 
 /// A duration in the largest whole unit, e.g. "10 minutes", "1 day".
@@ -515,6 +573,11 @@ fn interval_text(d: TimeDelta) -> String {
         (d.num_days(), "day")
     };
     format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A filter trimmed, or None if left out or blank.
+fn trimmed(s: &Option<String>) -> Option<&str> {
+    s.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
 fn trim(s: &mut String) {

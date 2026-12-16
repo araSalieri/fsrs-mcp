@@ -1,10 +1,12 @@
 use std::{path::Path, sync::Mutex};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
-use crate::tools::{AddedItem, CardRef, Direction, DueCard, Item, NewItem, Stage};
+use crate::tools::{
+    AddedItem, CardRef, CardStatus, Direction, DueCard, Item, ItemCards, NewItem, Stage,
+};
 
 /// The `state` column value of a never reviewed Card.
 const STATE_NEW: i64 = State::New as i64;
@@ -259,6 +261,59 @@ impl Store {
         tx.commit()?;
         Ok(Some((next, direction, item)))
     }
+
+    /// Items whose text fields contain `query` ignoring ASCII case, optionally only in `deck`, of `kind` and with `tag`, oldest first, each with its Cards.
+    pub fn find_items(
+        &self,
+        query: Option<&str>,
+        deck: Option<&str>,
+        kind: Option<&str>,
+        tag: Option<&str>,
+        limit: u32,
+    ) -> rusqlite::Result<Vec<ItemCards>> {
+        let conn = self.conn.lock().unwrap();
+        let items = conn
+            .prepare(
+                "SELECT i.id, i.deck, i.fields, i.tags FROM items i
+                 WHERE (:deck IS NULL OR i.deck = :deck) AND (:kind IS NULL OR i.kind = :kind)
+                   AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))
+                   AND (:query IS NULL OR EXISTS (
+                       SELECT 1 FROM json_tree(i.fields)
+                       WHERE type = 'text' AND key IS NOT 'kind'
+                         AND instr(lower(value), lower(:query)) > 0))
+                 ORDER BY i.id LIMIT :limit",
+            )?
+            .query_map(
+                named_params! {
+                    ":query": query,
+                    ":deck": deck,
+                    ":kind": kind,
+                    ":tag": tag,
+                    ":limit": limit,
+                },
+                |r| item(r, 0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        items.into_iter().map(|i| item_cards(&conn, i)).collect()
+    }
+}
+
+/// `item` with each of its Cards, in the order they were made.
+fn item_cards(conn: &Connection, item: Item) -> rusqlite::Result<ItemCards> {
+    let cards = conn
+        .prepare("SELECT id, direction, state, scheduled_days, due FROM cards WHERE item_id = ?1 ORDER BY id")?
+        .query_map([item.id], |r| {
+            let stage = Stage::of(state(r.get(2)?), r.get(3)?);
+            let due = DateTime::from_timestamp(r.get(4)?, 0).unwrap();
+            Ok(CardStatus {
+                id: r.get(0)?,
+                direction: Direction::parse(&r.get::<_, String>(1)?),
+                stage,
+                due: (stage != Stage::New).then(|| due.to_rfc3339_opts(SecondsFormat::Secs, true)),
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ItemCards { item, cards })
 }
 
 /// Reads columns `id, deck, fields, tags` of `items`, from column `at`.

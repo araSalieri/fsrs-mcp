@@ -9,8 +9,8 @@ use fsrs_mcp::{
     config::Config,
     store::Store,
     tools::{
-        AddItemsParams, AddedItem, Direction, DueCard, GetDueParams, ItemFields, NewItem,
-        ReviewParams, ReviewResult, Tools,
+        AddItemsParams, AddedItem, Direction, DueCard, FindItemsParams, GetDueParams, ItemCards,
+        ItemFields, NewItem, ReviewParams, ReviewResult, Tools,
     },
 };
 use rmcp::{Json, handler::server::wrapper::Parameters};
@@ -104,6 +104,13 @@ impl Harness {
     /// Moves the clock to when a reviewed Card is next due.
     pub fn advance_to(&self, r: &ReviewResult) {
         *self.now.lock().unwrap() = due(r);
+    }
+
+    pub async fn find_items(&self, p: FindItemsParams) -> Result<Vec<ItemCards>, String> {
+        self.tools
+            .find_items(Parameters(p))
+            .await
+            .map(|Json(r)| r.items)
     }
 }
 
