@@ -428,6 +428,8 @@ pub struct Stats {
     pub retention: Option<f64>,
     /// Cards in each SRS Stage now.
     pub stages: StageCounts,
+    /// Cards due on each of the next 7 local days, today first. Today includes overdue Cards. New Cards are left out.
+    pub forecast: [i64; 7],
     #[serde(skip)]
     passed: i64,
     #[serde(skip)]
@@ -435,9 +437,19 @@ pub struct Stats {
 }
 
 impl Stats {
-    /// Counts one Card in SRS Stage `stage` with these Reviews in the window.
-    pub(crate) fn add_card(&mut self, stage: Stage, reviews: i64, passed: i64, past_learning: i64) {
+    /// Counts one Card in SRS Stage `stage`, due on forecast day `due_day` if any, with these Reviews in the window.
+    pub(crate) fn add_card(
+        &mut self,
+        stage: Stage,
+        due_day: Option<usize>,
+        reviews: i64,
+        passed: i64,
+        past_learning: i64,
+    ) {
         *self.stages.get_mut(stage) += 1;
+        if let Some(day) = due_day {
+            self.forecast[day] += 1;
+        }
         self.reviews += reviews;
         self.passed += passed;
         self.past_learning += past_learning;
@@ -594,12 +606,19 @@ impl Tools {
             .checked_sub_days(Days::new(days as u64 - 1))
             .and_then(|d| self.local_midnight(d))
             .unwrap_or(DateTime::<Utc>::MIN_UTC);
+        let day_ends = std::array::from_fn(|i| {
+            today
+                .checked_add_days(Days::new(i as u64 + 1))
+                .and_then(|d| self.local_midnight(d))
+                .unwrap_or(DateTime::<Utc>::MAX_UTC)
+        });
         let stats = self
             .store
             .stats(
                 p.deck.as_deref().map(str::trim),
                 p.tag.as_deref().map(str::trim),
                 since,
+                day_ends,
             )
             .map_err(|e| e.to_string())?;
         Ok(Json(stats))

@@ -230,3 +230,23 @@ async fn stages_count_cards_by_srs_stage_with_all_six_present() {
         json!({"new": 1, "beginner": 1, "adept": 1, "seasoned": 1, "expert": 0, "master": 0})
     );
 }
+
+#[tokio::test]
+async fn forecast_counts_due_cards_per_local_day_with_overdue_today_and_new_left_out() {
+    let h = jakarta();
+    let ids = add(&h, "kanji", 2).await; // their production Cards stay New
+    // 16:20 UTC on Jan 1 is 23:20 on Jan 1 in Jakarta.
+    h.advance(Duration::minutes(4 * 60 + 20));
+    graduate(&h, ids[0]).await; // due in 4 days, at 23:30 on Jan 5 in Jakarta
+    h.review(ids[1], false).await.unwrap(); // due in minutes
+    let forecast = async || h.get_stats(None, None, None).await.unwrap().total.forecast;
+    assert_eq!(forecast().await, [1, 0, 0, 0, 1, 0, 0]);
+
+    // 17:30 UTC, still Jan 1 in UTC, is 00:30 on Jan 2 in Jakarta, and ids[1] is overdue.
+    h.advance(Duration::hours(1));
+    assert_eq!(
+        h.now(),
+        Utc.with_ymd_and_hms(2026, 1, 1, 17, 30, 0).unwrap()
+    );
+    assert_eq!(forecast().await, [1, 0, 0, 1, 0, 0, 0]);
+}
