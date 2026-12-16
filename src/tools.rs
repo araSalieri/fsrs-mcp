@@ -31,6 +31,7 @@ If the learner gave a correct meaning that is not listed, add it to the Item wit
 
 const GET_DUE: &str = concat!(
     "Get the Cards to quiz now: due reviews and Learning Cards, oldest due first, then new Cards in the order their Items were added. \
+Once a Card of an Item is reviewed, its other Cards wait until tomorrow. \
 Each Card has its id, direction, its Item (id, kind, deck, tags and fields), its accepted answers and its SRS Stage (new, beginner, adept, seasoned, expert, master). \
 Directions: meaning shows the written form and asks for a meaning; reading shows the written form and asks for the reading in kana; production shows a meaning and asks for the reading in kana. \
 The answers are for grading only. \
