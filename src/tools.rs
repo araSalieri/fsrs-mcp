@@ -408,6 +408,23 @@ pub struct ReviewResult {
     pub stage: Stage,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetDeckNewPerDayParams {
+    /// Deck name, e.g. "japanese". The deck does not need any Items yet.
+    pub deck: String,
+    /// New Items per day for this deck, 0 to 1000; 0 pauses New Items. Null clears the deck's own cap so it uses the default.
+    pub new_per_day: Option<i64>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DeckCap {
+    pub deck: String,
+    /// The Daily New-Item Cap the deck now uses.
+    pub new_per_day: i64,
+    /// True if this is the deck's own cap, false if it is the default.
+    pub own: bool,
+}
+
 /// The MCP tool handler. `clock` gives "now", so tests can control time.
 #[derive(Clone)]
 pub struct Tools {
@@ -505,6 +522,31 @@ impl Tools {
             answers: item.fields.answers(direction),
             item,
             stage: Stage::of(card.state, card.scheduled_days),
+        }))
+    }
+
+    #[tool(
+        description = "Set how many New Items a deck may introduce per day, for that deck only; other decks keep the default. \
+0 pauses New Items while due reviews still come. Null clears the deck's own cap so it uses the default again. \
+The deck does not need any Items yet. Takes effect right away, counting the Items already introduced today.",
+        annotations(destructive_hint = false)
+    )]
+    pub async fn set_deck_new_per_day(
+        &self,
+        Parameters(mut p): Parameters<SetDeckNewPerDayParams>,
+    ) -> Result<Json<DeckCap>, String> {
+        clean_deck(&mut p.deck)?;
+        if p.new_per_day.is_some_and(|n| !(0..=1000).contains(&n)) {
+            return Err("new_per_day must be between 0 and 1000, or null".into());
+        }
+        let cap = p.new_per_day.map(|n| n as u32);
+        self.store
+            .set_deck_new_per_day(&p.deck, cap)
+            .map_err(|e| e.to_string())?;
+        Ok(Json(DeckCap {
+            deck: p.deck,
+            new_per_day: cap.unwrap_or(self.config.new_per_day).into(),
+            own: cap.is_some(),
         }))
     }
 }

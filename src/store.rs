@@ -155,6 +155,20 @@ impl Store {
             .optional()
     }
 
+    /// Sets `deck`'s own Daily New-Item Cap, or clears it with None.
+    pub fn set_deck_new_per_day(&self, deck: &str, cap: Option<u32>) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        match cap {
+            Some(n) => conn.execute(
+                "INSERT INTO deck_settings (deck, new_per_day) VALUES (?1, ?2)
+                 ON CONFLICT (deck) DO UPDATE SET new_per_day = excluded.new_per_day",
+                params![deck, n],
+            ),
+            None => conn.execute("DELETE FROM deck_settings WHERE deck = ?1", [deck]),
+        }?;
+        Ok(())
+    }
+
     /// Cards to quiz now, optionally only in `deck` and with `tag`: reviewed Cards due at or before `now`, oldest due first, then New Cards in the order their Items were added. Leaves out Cards with a Sibling Card reviewed since `day_start`. A New Item is offered through its meaning (or basic) Card only, and only while its Deck has introduced fewer Items since `day_start` than its cap, its own or `new_per_day`.
     pub fn due_cards(
         &self,

@@ -120,3 +120,19 @@ async fn the_count_resets_at_local_midnight_and_other_cards_do_not_count() {
     let due = h.get_due(None, Some(100)).await.unwrap();
     assert_eq!(forms(&due), ["japanese 5", "japanese 6"]);
 }
+
+#[tokio::test]
+async fn a_decks_own_cap_overrides_the_default_for_that_deck_only() {
+    let h = harness(Tz::UTC);
+    add(&h, "japanese", 5).await;
+    add(&h, "rust", 5).await;
+
+    let r = h.set_deck_new_per_day(" japanese ", Some(1)).await.unwrap();
+
+    assert_eq!(
+        (r.deck.as_str(), r.new_per_day, r.own),
+        ("japanese", 1, true)
+    );
+    let due = h.get_due(None, Some(100)).await.unwrap();
+    assert_eq!(forms(&due), ["japanese 1", "rust 1", "rust 2", "rust 3"]);
+}
