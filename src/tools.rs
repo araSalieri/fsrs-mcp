@@ -477,6 +477,7 @@ impl Tools {
                 limit,
                 now,
                 self.day_start(now),
+                self.config.new_per_day,
             )
             .map_err(|e| e.to_string())?;
         Ok(Json(DueCards { cards }))

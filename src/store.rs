@@ -155,7 +155,7 @@ impl Store {
             .optional()
     }
 
-    /// Cards to quiz now, optionally only in `deck` and with `tag`: reviewed Cards due at or before `now`, oldest due first, then New Cards in the order their Items were added. Leaves out Cards with a Sibling Card reviewed since `day_start`.
+    /// Cards to quiz now, optionally only in `deck` and with `tag`: reviewed Cards due at or before `now`, oldest due first, then New Cards in the order their Items were added. Leaves out Cards with a Sibling Card reviewed since `day_start`. A New Item is offered through its meaning (or basic) Card only, and only while its Deck has introduced fewer Items since `day_start` than its cap, its own or `new_per_day`.
     pub fn due_cards(
         &self,
         deck: Option<&str>,
@@ -163,20 +163,39 @@ impl Store {
         limit: u32,
         now: DateTime<Utc>,
         day_start: DateTime<Utc>,
+        new_per_day: u32,
     ) -> rusqlite::Result<Vec<DueCard>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT c.id, c.direction, i.id, i.deck, i.fields, i.tags, c.state, c.scheduled_days
-             FROM cards c JOIN items i ON i.id = c.item_id
-             WHERE (c.state = :new OR c.due <= :now) AND (:deck IS NULL OR i.deck = :deck)
-               AND NOT EXISTS (SELECT 1 FROM cards s JOIN reviews r ON r.card_id = s.id
-                               WHERE s.item_id = c.item_id AND s.id != c.id
-                                 AND r.reviewed_at >= :day_start)
-               AND (c.direction IN ('meaning', 'basic')
-                    OR EXISTS (SELECT 1 FROM cards s WHERE s.item_id = c.item_id AND s.state != :new))
-               AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))
-             ORDER BY c.state = :new, CASE WHEN c.state = :new THEN i.created_at ELSE c.due END,
-                      i.id, c.id
+            "WITH introduced AS (
+                 SELECT deck, COUNT(*) AS n FROM (
+                     SELECT i.deck FROM items i JOIN cards s ON s.item_id = i.id
+                     JOIN reviews r ON r.card_id = s.id
+                     GROUP BY i.id HAVING MIN(r.reviewed_at) >= :day_start)
+                 GROUP BY deck),
+             candidates AS (
+                 SELECT c.id, c.direction, c.state, c.scheduled_days, c.due,
+                        i.id AS item_id, i.deck, i.fields, i.tags, i.created_at,
+                        NOT EXISTS (SELECT 1 FROM cards s
+                                    WHERE s.item_id = i.id AND s.state != :new) AS new_item
+                 FROM cards c JOIN items i ON i.id = c.item_id
+                 WHERE (c.state = :new OR c.due <= :now) AND (:deck IS NULL OR i.deck = :deck)
+                   AND NOT EXISTS (SELECT 1 FROM cards s JOIN reviews r ON r.card_id = s.id
+                                   WHERE s.item_id = c.item_id AND s.id != c.id
+                                     AND r.reviewed_at >= :day_start)
+                   AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))),
+             ranked AS (
+                 SELECT *, ROW_NUMBER() OVER (PARTITION BY deck, new_item
+                                              ORDER BY created_at, item_id) AS n
+                 FROM candidates
+                 WHERE NOT new_item OR direction IN ('meaning', 'basic'))
+             SELECT c.id, c.direction, c.item_id, c.deck, c.fields, c.tags, c.state, c.scheduled_days
+             FROM ranked c LEFT JOIN introduced t ON t.deck = c.deck
+             WHERE NOT c.new_item
+                OR c.n <= COALESCE((SELECT new_per_day FROM deck_settings s WHERE s.deck = c.deck),
+                                   :new_per_day) - COALESCE(t.n, 0)
+             ORDER BY c.state = :new, CASE WHEN c.state = :new THEN c.created_at ELSE c.due END,
+                      c.item_id, c.id
              LIMIT :limit",
         )?;
         let args = named_params! {
@@ -186,6 +205,7 @@ impl Store {
             ":now": now.timestamp(),
             ":day_start": day_start.timestamp(),
             ":new": STATE_NEW,
+            ":new_per_day": new_per_day,
         };
         stmt.query_map(args, |r| {
             let direction = Direction::parse(&r.get::<_, String>(1)?);
