@@ -994,14 +994,18 @@ fn is_kanji(c: char) -> bool {
     matches!(c, '\u{3005}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}')
 }
 
-/// Kana, or also a dot marking okurigana when `dots`, with at least one kana.
-fn is_reading(r: &str, dots: bool) -> bool {
-    r.chars().any(is_kana) && r.chars().all(|c| is_kana(c) || dots && c == '.')
+/// Kana only, or when `dot`, kana with at most one dot between kana marking the okurigana.
+fn is_reading(r: &str, dot: bool) -> bool {
+    let kana = |s: &str| !s.is_empty() && s.chars().all(is_kana);
+    match r.split_once('.') {
+        Some((stem, okurigana)) if dot => kana(stem) && kana(okurigana),
+        _ => kana(r),
+    }
 }
 
-/// Hiragana or katakana, including the long-vowel mark ー.
+/// A hiragana or katakana letter, or the long-vowel mark ー.
 fn is_kana(c: char) -> bool {
-    matches!(c, '\u{3041}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}')
+    matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヺ' | 'ー')
 }
 
 #[tool_handler(name = "fsrs-mcp")]
