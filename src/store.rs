@@ -394,14 +394,14 @@ impl Store {
                 .iter()
                 .position(|end| due < end.timestamp())
                 .filter(|_| fsrs_state != State::New);
-            let counts = (r.get(1)?, r.get(2)?, r.get(3)?);
+            let (reviews, passed, past_learning) = (r.get(1)?, r.get(2)?, r.get(3)?);
             for stats in [
                 &mut s.total,
                 s.decks.entry(r.get(0)?).or_default(),
                 s.kinds.entry(r.get(4)?).or_default(),
                 s.directions.entry(r.get(5)?).or_default(),
             ] {
-                stats.add_card(stage, due_day, counts.0, counts.1, counts.2);
+                stats.add_card(stage, due_day, reviews, passed, past_learning);
             }
         }
         Ok(s)
