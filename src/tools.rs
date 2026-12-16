@@ -194,7 +194,9 @@ impl ItemFields {
                 | Self::Term { meanings, .. },
                 Direction::Meaning | Direction::Listening,
             ) => meanings.clone(),
-            (Self::Term { term, .. }, _) => vec![term.clone()],
+            (Self::Term { term, .. }, Direction::Recall) => vec![term.clone()],
+            // A Term has no other Cards.
+            (Self::Term { .. }, _) => vec![],
             (Self::Basic { answers, .. }, _) => answers.clone(),
             (Self::Concept { key_points, .. }, _) => key_points.clone(),
             (
