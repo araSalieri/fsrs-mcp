@@ -8,7 +8,10 @@ use rs_fsrs::{FSRS, Rating, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{config::Config, store::Store};
+use crate::{
+    config::Config,
+    store::{Reviewed, Store, UndoRefusal},
+};
 
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
@@ -50,7 +53,7 @@ Filter by Deck or Tag for a focused session. `limit` defaults to 10, at most 100
 
 const REVIEW: &str = concat!(
     "Record the learner's answer to a Card as pass or fail, and schedule its next review. \
-Returns when the Card is next due, the interval until then, its Item, the accepted answers to show the learner now, \
+Returns the `review_id` (for `undo_review`), when the Card is next due, the interval until then, its Item, the accepted answers to show the learner now, \
 and the Card's SRS Stage after this Review, e.g. to tell the learner it is now adept. ",
     quiz_rules!()
 );
@@ -63,7 +66,8 @@ Retention is the share of passed Reviews of Cards past learning. Compare it with
 well below it means the Cards are too hard or the target too high, and a few Reviews say little. \
 A kind or direction well below the rest, such as listening or production, is a weak spot to point out. \
 Offer to drill the Struggling Cards, or to rewrite their Items with `update_item` (e.g. a clearer Meaning). \
-Filter by Deck or Tag to narrow every count.";
+Filter by Deck or Tag to narrow every count. \
+SRS Stages, the forecast and Struggling Cards leave out Suspended Items, while Reviews and Retention still count their past Reviews.";
 
 /// An Item's kind and the fields that kind needs, tagged by `kind`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -410,6 +414,8 @@ pub struct ReviewParams {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ReviewResult {
+    /// This Review's id, to undo it with `undo_review`.
+    pub review_id: i64,
     /// When the Card is next due, UTC, RFC 3339.
     pub due: String,
     /// Time until the Card is due, e.g. "10 minutes" or "4 days".
@@ -419,6 +425,24 @@ pub struct ReviewResult {
     pub answers: Vec<String>,
     /// The Card's SRS Stage after this Review.
     pub stage: Stage,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UndoReviewParams {
+    /// The Review's id from `review`, or from a previous `undo_review`.
+    pub review_id: i64,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UndoResult {
+    pub card_id: i64,
+    pub item: Item,
+    /// When the Card is next due, UTC, RFC 3339. Null when it is new again.
+    pub due: Option<String>,
+    /// The Card's SRS Stage now.
+    pub stage: Stage,
+    /// The Card's latest Review now, to undo in turn. Null if it has none.
+    pub review_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -445,7 +469,7 @@ pub struct DeckSummary {
     pub items: i64,
     /// Items none of whose Cards has been reviewed.
     pub new_items: i64,
-    /// Reviewed Cards due now, not counting New Cards.
+    /// Reviewed Cards due now, not counting New Cards or Suspended Items.
     pub due: i64,
     /// New Items the Deck may introduce per day.
     pub new_per_day: i64,
@@ -475,9 +499,9 @@ pub struct Stats {
     pub reviews: i64,
     /// Passed Reviews divided by Reviews of Cards past learning, in the window. Null when there were none.
     pub retention: Option<f64>,
-    /// Cards in each SRS Stage now.
+    /// Cards in each SRS Stage now, leaving out Suspended Items.
     pub stages: StageCounts,
-    /// Cards due on each of the next 7 local days, today first. Today includes overdue Cards. New Cards are left out.
+    /// Cards due on each of the next 7 local days, today first. Today includes overdue Cards. New Cards and Suspended Items are left out.
     pub forecast: [i64; 7],
     #[serde(skip)]
     passed: i64,
@@ -486,16 +510,18 @@ pub struct Stats {
 }
 
 impl Stats {
-    /// Counts one Card in SRS Stage `stage`, due on forecast day `due_day` if any, with these Reviews in the window.
+    /// Counts one Card in SRS Stage `stage` if any, due on forecast day `due_day` if any, with these Reviews in the window.
     pub(crate) fn add_card(
         &mut self,
-        stage: Stage,
+        stage: Option<Stage>,
         due_day: Option<usize>,
         reviews: i64,
         passed: i64,
         past_learning: i64,
     ) {
-        *self.stages.get_mut(stage) += 1;
+        if let Some(stage) = stage {
+            *self.stages.get_mut(stage) += 1;
+        }
         if let Some(day) = due_day {
             self.forecast[day] += 1;
         }
@@ -541,7 +567,7 @@ pub struct StatsResult {
     pub kinds: BTreeMap<String, Stats>,
     /// Per Card direction, e.g. "listening".
     pub directions: BTreeMap<String, Stats>,
-    /// Up to 10 Struggling Cards matching the filters, most Lapses first.
+    /// Up to 10 Struggling Cards matching the filters, leaving out Suspended Items, most Lapses first.
     pub struggling: Vec<StrugglingCard>,
 }
 
@@ -555,7 +581,7 @@ pub struct StrugglingCard {
     pub lapses: i64,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct FindItemsParams {
     /// Text to find in the Written Form, Reading, Meanings, or a Basic prompt and answers, ignoring case. Omit to list every Item.
     pub query: Option<String>,
@@ -565,6 +591,8 @@ pub struct FindItemsParams {
     pub kind: Option<String>,
     /// Only Items with this Tag.
     pub tag: Option<String>,
+    /// True for only Suspended Items, false for only active ones. Omit for both.
+    pub suspended: Option<bool>,
     /// How many Items to return, default 20, at most 100.
     pub limit: Option<u32>,
 }
@@ -584,6 +612,8 @@ pub struct CardStatus {
 pub struct ItemCards {
     #[serde(flatten)]
     pub item: Item,
+    /// Whether it is a Suspended Item.
+    pub suspended: bool,
     pub cards: Vec<CardStatus>,
 }
 
@@ -618,7 +648,7 @@ pub struct FieldChanges {
     pub answers: Option<Vec<String>>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct UpdateItemParams {
     /// The Item's id, e.g. from `find_items`.
     pub item_id: i64,
@@ -626,6 +656,8 @@ pub struct UpdateItemParams {
     pub fields: FieldChanges,
     /// New full list of Tags. Omit to keep the current ones.
     pub tags: Option<Vec<String>>,
+    /// True to suspend the Item, false to resume it. Omit to keep it as it is.
+    pub suspended: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -715,18 +747,48 @@ impl Tools {
         });
         let rating = if p.pass { Rating::Good } else { Rating::Again };
         let now = (self.clock)();
-        let (card, direction, item) = self
+        let Reviewed {
+            card,
+            direction,
+            item,
+            review_id,
+        } = self
             .store
             .review(p.card_id, &fsrs, rating, now)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("unknown card id {}", p.card_id))?;
         Ok(Json(ReviewResult {
+            review_id,
             due: card.due.to_rfc3339_opts(SecondsFormat::Secs, true),
             interval: interval_text(card.due - now),
             answers: item.fields.answers(direction),
             item,
             stage: Stage::of(card.state, card.scheduled_days),
         }))
+    }
+
+    #[tool(
+        description = "Undo a Card's latest Review: the Card goes back as it was before it, and the Review is removed as if it never happened. \
+Use only when the learner disputes a grade or asks to retry. To fix a grade, undo and then call `review` again with the right one. \
+Only a Card's latest Review can be undone, and not Reviews recorded before undo existed. \
+Returns the Card's id, its Item, when it is next due (null when new again), its SRS Stage, and its latest `review_id` now (null if none), which can be undone in turn.",
+        annotations(destructive_hint = true)
+    )]
+    pub async fn undo_review(
+        &self,
+        Parameters(p): Parameters<UndoReviewParams>,
+    ) -> Result<Json<UndoResult>, String> {
+        let id = p.review_id;
+        match self.store.undo_review(id).map_err(|e| e.to_string())? {
+            Ok(undone) => Ok(Json(undone)),
+            Err(UndoRefusal::UnknownId) => Err(format!("unknown review id {id}")),
+            Err(UndoRefusal::RecordedBeforeUndo) => Err(format!(
+                "review {id} was recorded before undo existed and can't be undone"
+            )),
+            Err(UndoRefusal::NotLatest) => Err(format!(
+                "review {id} is not its card's latest review; only the latest can be undone"
+            )),
+        }
     }
 
     #[tool(
@@ -756,7 +818,7 @@ The Deck does not need any Items yet. Takes effect right away, counting the Item
 
     #[tool(
         description = "List every Deck with its Item count, how many are New Items (none of their Cards reviewed), \
-how many reviewed Cards are due now, and its Daily New-Item Cap (`new_per_day`) with whether it is the Deck's own (`own`) or the default. \
+how many reviewed Cards are due now (leaving out Suspended Items), and its Daily New-Item Cap (`new_per_day`) with whether it is the Deck's own (`own`) or the default. \
 Change a Deck's cap with `set_deck_new_per_day`.",
         annotations(read_only_hint = true)
     )]
@@ -802,7 +864,7 @@ Change a Deck's cap with `set_deck_new_per_day`.",
     }
 
     #[tool(
-        description = "Find Items by text in their Written Form, Reading, Meanings, or a Basic prompt and answers, ignoring case, to get their ids for `update_item` or `delete_item`. Filter by Deck, kind or Tag. Returns each Item with its Cards' SRS Stage and next due, oldest Item first.",
+        description = "Find Items by text in their Written Form, Reading, Meanings, or a Basic prompt and answers, ignoring case, to get their ids for `update_item` or `delete_item`. Filter by Deck, kind, Tag or whether it is suspended. Returns each Item with whether it is suspended and its Cards' SRS Stage and next due, oldest Item first.",
         annotations(read_only_hint = true)
     )]
     pub async fn find_items(
@@ -824,6 +886,7 @@ Change a Deck's cap with `set_deck_new_per_day`.",
                 trimmed(&p.deck),
                 kind,
                 trimmed(&p.tag),
+                p.suspended,
                 p.limit.unwrap_or(20).min(100),
             )
             .map_err(|e| e.to_string())?;
@@ -831,10 +894,12 @@ Change a Deck's cap with `set_deck_new_per_day`.",
     }
 
     #[tool(
-        description = "Change an Item's fields or Tags. Only the fields given change, and every Card keeps its schedule and history. \
+        description = "Change an Item's fields or Tags, or suspend or resume it. Only the fields given change, and every Card keeps its schedule and history. \
 A Reading left out on add follows a new all-kana Written Form. \
 If the change alters which Cards the Item needs (e.g. a kana-only Word gains kanji and so a reading Card), the new Card starts as new and a Card no longer needed is deleted with its history. \
-Validated like `add_items`; a change that would duplicate another Item in the Deck is refused. Returns the Item with its Cards.",
+Validated like `add_items`; a change that would duplicate another Item in the Deck is refused. \
+`suspended: true` makes it a Suspended Item, whose Cards are never offered but keep their schedules; `false` resumes it, and Cards that fell due meanwhile come up at once. Suspend only when the learner asks. \
+Returns the Item with whether it is suspended and its Cards.",
         annotations(destructive_hint = false)
     )]
     pub async fn update_item(
@@ -884,7 +949,7 @@ Validated like `add_items`; a change that would duplicate another Item in the De
         self.check_unique(&item.deck, &item.fields, Some(id))?;
         let updated = self
             .store
-            .update_item(item, (self.clock)())
+            .update_item(item, p.suspended, (self.clock)())
             .map_err(|e| e.to_string())?;
         Ok(Json(updated))
     }
