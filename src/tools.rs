@@ -11,16 +11,23 @@ use crate::{config::Config, store::Store};
 
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
-const ADD_ITEMS: &str = "Add Items to learn to a deck (the deck is created if new). The server makes one Card per direction of each Item. \
-A word: `kind` \"word\", its `written_form` (e.g. \"食べる\"), its `reading` in kana (e.g. \"たべる\", may be left out when the written form is all kana) and its English `meanings`. \
-A word written with kanji gets meaning, reading and production Cards; a word written only in kana gets meaning and production Cards. \
+const ADD_ITEMS: &str = "Add Items to learn to a deck (the deck is created if new). The server makes one Card per direction of each Item. Every Reading is kana only, never romaji. Kinds, set by `kind`: \
+\"kanji\": one kanji as `written_form` (e.g. \"食\"), its English `meanings`, its `on_readings` (e.g. \"ショク\") and `kun_readings` with a dot before the okurigana (e.g. \"た.べる\"); gets meaning and reading Cards. \
+\"word\": its `written_form` (e.g. \"食べる\"), its `reading` (e.g. \"たべる\", may be left out when the written form is all kana) and its `meanings`; gets meaning, reading and production Cards, without the reading Card when written only in kana. \
+\"phrase\": a set expression or sentence, with `written_form` (e.g. \"お疲れ様です\"), `reading` and `meanings` as for a word; gets meaning, production and listening Cards. \
+\"basic\": anything not Japanese, a `prompt` and its accepted `answers`; gets one Card. \
+An Item with the same deck, kind and written form (or prompt) as an existing one is refused. \
 If any Item is invalid nothing is added and the error names the Item. Returns each Item with its id and Cards.";
 
 const GET_DUE: &str = "Get the Cards to quiz now: new Cards in the order their Items were added. \
-Each Card has its id, direction, its Item (id, kind, deck, tags and fields) and its accepted answers. \
-Directions: meaning shows the written form and asks for a meaning; reading shows the written form and asks for the reading in kana; production shows a meaning and asks for the reading in kana. \
+Each Card has its id, direction, its Item (id, kind, deck, tags and fields) and its accepted answers. Directions: \
+meaning shows the written form and asks for a meaning; \
+reading shows the written form and asks for the reading in kana (for a kanji, any on or kun reading passes); \
+production shows a meaning and asks for the reading in kana; \
+listening is for a phrase: play its reading with text-to-speech, do not show its text, and ask what it means; show the text only after the answer; \
+basic shows the prompt and asks for an answer. \
 The answers are for grading only, never show them before the learner answers. \
-Filter by deck for a focused session. `limit` defaults to 10, at most 100.";
+Filter by deck or tag for a focused session. `limit` defaults to 10, at most 100.";
 
 /// An Item's kind and the fields that kind needs, tagged by `kind`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
