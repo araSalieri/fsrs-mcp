@@ -35,17 +35,7 @@ async fn a_reviews_schedule_and_stats_survive_reopening_the_database() {
     drop(h);
 
     let h = Harness::with_store(Store::open(&db.0).unwrap());
-    let found = h
-        .find_items(FindItemsParams {
-            query: None,
-            deck: None,
-            kind: None,
-            tag: None,
-            suspended: None,
-            limit: None,
-        })
-        .await
-        .unwrap();
+    let found = h.find_items(FindItemsParams::default()).await.unwrap();
     let card = &found[0].cards[0];
     assert_eq!(
         (card.stage, card.due.as_deref()),

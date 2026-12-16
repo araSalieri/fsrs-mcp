@@ -581,7 +581,7 @@ pub struct StrugglingCard {
     pub lapses: i64,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct FindItemsParams {
     /// Text to find in the Written Form, Reading, Meanings, or a Basic prompt and answers, ignoring case. Omit to list every Item.
     pub query: Option<String>,
@@ -648,7 +648,7 @@ pub struct FieldChanges {
     pub answers: Option<Vec<String>>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct UpdateItemParams {
     /// The Item's id, e.g. from `find_items`.
     pub item_id: i64,

@@ -3,9 +3,7 @@ mod common;
 use common::{Harness, TempDb, cards, word};
 use fsrs_mcp::{
     store::Store,
-    tools::{
-        Direction::*, FieldChanges, FindItemsParams, ReviewResult, Stage::*, UpdateItemParams,
-    },
+    tools::{Direction::*, FindItemsParams, ReviewResult, Stage::*, UpdateItemParams},
 };
 
 /// Adds 犬 and passes its meaning Card three times, so it is past learning and due now. Returns the Card's id and its last Review.
@@ -197,17 +195,7 @@ async fn only_a_cards_latest_review_can_be_undone_so_a_retry_fails() {
 
 /// The first Card's SRS Stage and next due, from `find_items`.
 async fn card_status(h: &Harness) -> (fsrs_mcp::tools::Stage, Option<String>) {
-    let found = h
-        .find_items(FindItemsParams {
-            query: None,
-            deck: None,
-            kind: None,
-            tag: None,
-            suspended: None,
-            limit: None,
-        })
-        .await
-        .unwrap();
+    let found = h.find_items(FindItemsParams::default()).await.unwrap();
     let card = &found[0].cards[0];
     (card.stage, card.due.clone())
 }
@@ -250,9 +238,8 @@ async fn undoing_a_review_of_a_suspended_items_card_restores_it_and_keeps_the_it
     let fail = h.review(id, false).await.unwrap();
     h.update_item(UpdateItemParams {
         item_id: before.item.id,
-        fields: FieldChanges::default(),
-        tags: None,
         suspended: Some(true),
+        ..Default::default()
     })
     .await
     .unwrap();
@@ -266,12 +253,8 @@ async fn undoing_a_review_of_a_suspended_items_card_restores_it_and_keeps_the_it
     assert_eq!(card_status(&h).await, (before.stage, Some(before.due)));
     let found = h
         .find_items(FindItemsParams {
-            query: None,
-            deck: None,
-            kind: None,
-            tag: None,
             suspended: Some(true),
-            limit: None,
+            ..Default::default()
         })
         .await
         .unwrap();
