@@ -289,7 +289,7 @@ async fn a_kana_only_word_that_gains_kanji_gets_a_new_reading_card() {
 }
 
 #[tokio::test]
-async fn a_word_that_loses_its_kanji_loses_its_reading_card() {
+async fn a_word_that_loses_its_kanji_loses_its_reading_card_and_its_reviews() {
     let h = Harness::new();
     let added = h
         .add_items("japanese", vec![word("食べる", "たべる", &["to eat"])])
@@ -315,6 +315,11 @@ async fn a_word_that_loses_its_kanji_loses_its_reading_card() {
     );
     let err = h.review(reading, true).await.unwrap_err();
     assert!(err.contains(&reading.to_string()), "{err}");
+    let stats = h.get_stats(None, None, None).await.unwrap();
+    assert_eq!(
+        stats.total.reviews, 0,
+        "the reading Card's Review went with it"
+    );
     h.advance(Duration::days(1));
     let due = h.get_due(None, None).await.unwrap();
     assert!(due.iter().all(|c| c.id != reading));
@@ -441,7 +446,7 @@ async fn tags_are_trimmed_on_add_and_update() {
 }
 
 #[tokio::test]
-async fn a_deleted_item_is_gone_from_get_due_and_find_items() {
+async fn a_deleted_item_is_gone_with_its_reviews_from_get_due_find_items_and_stats() {
     let h = Harness::new();
     let added = h
         .add_items(
@@ -457,6 +462,10 @@ async fn a_deleted_item_is_gone_from_get_due_and_find_items() {
     h.review(eat.cards[0].id, true).await.unwrap();
 
     h.delete_item(eat.item.id).await.unwrap();
+    assert_eq!(
+        h.get_stats(None, None, None).await.unwrap().total.reviews,
+        0
+    );
 
     // Past the time 食べる's meaning Card would have been due again.
     h.advance(Duration::days(1));
