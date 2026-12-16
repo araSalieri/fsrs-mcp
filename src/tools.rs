@@ -425,6 +425,26 @@ pub struct DeckCap {
     pub own: bool,
 }
 
+/// A Deck with its counts and Daily New-Item Cap.
+#[derive(Debug, PartialEq, Serialize, JsonSchema)]
+pub struct DeckSummary {
+    pub deck: String,
+    pub items: i64,
+    /// Items none of whose Cards has been reviewed.
+    pub new_items: i64,
+    /// Reviewed Cards due now, not counting New Cards.
+    pub due: i64,
+    /// New Items the deck may introduce per day.
+    pub new_per_day: i64,
+    /// True if `new_per_day` is the deck's own cap, false if it is the default.
+    pub own: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Decks {
+    pub decks: Vec<DeckSummary>,
+}
+
 /// The MCP tool handler. `clock` gives "now", so tests can control time.
 #[derive(Clone)]
 pub struct Tools {
@@ -548,6 +568,20 @@ The deck does not need any Items yet. Takes effect right away, counting the Item
             new_per_day: cap.unwrap_or(self.config.new_per_day).into(),
             own: cap.is_some(),
         }))
+    }
+
+    #[tool(
+        description = "List every deck with its Item count, how many Items are still new (none of their Cards reviewed), \
+how many reviewed Cards are due now, and its daily cap of New Items (`new_per_day`) with whether it is the deck's own (`own`) or the default. \
+Change a deck's cap with `set_deck_new_per_day`.",
+        annotations(read_only_hint = true)
+    )]
+    pub async fn list_decks(&self) -> Result<Json<Decks>, String> {
+        let decks = self
+            .store
+            .list_decks((self.clock)(), self.config.new_per_day)
+            .map_err(|e| e.to_string())?;
+        Ok(Json(Decks { decks }))
     }
 }
 

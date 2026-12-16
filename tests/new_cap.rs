@@ -2,11 +2,11 @@ mod common;
 
 use chrono::{Duration, TimeZone, Utc};
 use chrono_tz::Tz;
-use common::{Harness, basic, cards, config, kanji, phrase, word};
+use common::{Harness, TempDb, basic, cards, config, kanji, phrase, word};
 use fsrs_mcp::{
     config::Config,
     store::Store,
-    tools::{AddedItem, Direction::*},
+    tools::{AddedItem, DeckSummary, Direction::*},
 };
 
 /// Tools with a default cap of 3 New Items per Deck per day, in `tz`.
@@ -204,4 +204,62 @@ async fn a_cap_changed_mid_day_applies_to_the_rest_of_today() {
 
     h.set_deck_new_per_day("japanese", Some(2)).await.unwrap();
     assert!(h.get_due(None, None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_decks_own_cap_survives_reopening_the_database() {
+    let db = TempDb::new("deck-cap");
+    let open = || {
+        Harness::with(
+            Store::open(&db.0).unwrap(),
+            Config {
+                new_per_day: 3,
+                ..config()
+            },
+        )
+    };
+    open()
+        .set_deck_new_per_day("japanese", Some(1))
+        .await
+        .unwrap();
+
+    let h = open();
+    add(&h, "japanese", 3).await;
+
+    assert_eq!(forms(&h.get_due(None, None).await.unwrap()), ["japanese 1"]);
+}
+
+#[tokio::test]
+async fn list_decks_shows_counts_and_each_decks_cap() {
+    let h = harness(Tz::UTC);
+    let items = add(&h, "japanese", 3).await;
+    h.add_items(
+        "rust",
+        vec![basic("Box?", &["heap"]), basic("Rc?", &["shared"])],
+    )
+    .await
+    .unwrap();
+    h.set_deck_new_per_day("japanese", Some(1)).await.unwrap();
+    h.set_deck_new_per_day("english", Some(5)).await.unwrap();
+    h.review(items[0].cards[0].id, false).await.unwrap();
+    h.review(items[1].cards[0].id, true).await.unwrap();
+    h.advance(Duration::minutes(2));
+
+    let decks = h.list_decks().await.unwrap();
+
+    let summary = |deck: &str, items, new_items, due, new_per_day, own| DeckSummary {
+        deck: deck.into(),
+        items,
+        new_items,
+        due,
+        new_per_day,
+        own,
+    };
+    assert_eq!(
+        decks,
+        [
+            summary("japanese", 3, 1, 1, 1, true),
+            summary("rust", 2, 2, 0, 3, false),
+        ]
+    );
 }

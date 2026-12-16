@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
-use crate::tools::{AddedItem, CardRef, Direction, DueCard, Item, NewItem, Stage};
+use crate::tools::{AddedItem, CardRef, DeckSummary, Direction, DueCard, Item, NewItem, Stage};
 
 /// The `state` column value of a never reviewed Card.
 const STATE_NEW: i64 = State::New as i64;
@@ -167,6 +167,37 @@ impl Store {
             None => conn.execute("DELETE FROM deck_settings WHERE deck = ?1", [deck]),
         }?;
         Ok(())
+    }
+
+    /// Every Deck with an Item, by name, with the cap it uses: its own, else `new_per_day`.
+    pub fn list_decks(
+        &self,
+        now: DateTime<Utc>,
+        new_per_day: u32,
+    ) -> rusqlite::Result<Vec<DeckSummary>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT i.deck, COUNT(*),
+                    SUM(NOT EXISTS (SELECT 1 FROM cards c WHERE c.item_id = i.id AND c.state != :new)),
+                    (SELECT COUNT(*) FROM cards c JOIN items t ON t.id = c.item_id
+                     WHERE t.deck = i.deck AND c.state != :new AND c.due <= :now),
+                    s.new_per_day
+             FROM items i LEFT JOIN deck_settings s ON s.deck = i.deck
+             GROUP BY i.deck ORDER BY i.deck",
+        )?;
+        let args = named_params! { ":now": now.timestamp(), ":new": STATE_NEW };
+        stmt.query_map(args, |r| {
+            let own: Option<i64> = r.get(4)?;
+            Ok(DeckSummary {
+                deck: r.get(0)?,
+                items: r.get(1)?,
+                new_items: r.get(2)?,
+                due: r.get(3)?,
+                new_per_day: own.unwrap_or(new_per_day.into()),
+                own: own.is_some(),
+            })
+        })?
+        .collect()
     }
 
     /// Cards to quiz now, optionally only in `deck` and with `tag`: reviewed Cards due at or before `now`, oldest due first, then New Cards in the order their Items were added. Leaves out Cards with a Sibling Card reviewed since `day_start`. A New Item is offered through its meaning (or basic) Card only, and only while its Deck has introduced fewer Items since `day_start` than its cap, its own or `new_per_day`.

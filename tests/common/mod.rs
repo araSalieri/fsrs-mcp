@@ -9,8 +9,8 @@ use fsrs_mcp::{
     config::Config,
     store::Store,
     tools::{
-        AddItemsParams, AddedItem, DeckCap, Direction, DueCard, GetDueParams, ItemFields, NewItem,
-        ReviewParams, ReviewResult, SetDeckNewPerDayParams, Tools,
+        AddItemsParams, AddedItem, DeckCap, DeckSummary, Direction, DueCard, GetDueParams,
+        ItemFields, NewItem, ReviewParams, ReviewResult, SetDeckNewPerDayParams, Tools,
     },
 };
 use rmcp::{Json, handler::server::wrapper::Parameters};
@@ -114,6 +114,10 @@ impl Harness {
             .set_deck_new_per_day(Parameters(params))
             .await
             .map(|Json(r)| r)
+    }
+
+    pub async fn list_decks(&self) -> Result<Vec<DeckSummary>, String> {
+        self.tools.list_decks().await.map(|Json(r)| r.decks)
     }
 
     /// Passes an Item's first Card and moves a day on, so its other Cards come.
