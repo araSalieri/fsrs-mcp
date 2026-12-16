@@ -50,7 +50,7 @@ Filter by Deck or Tag for a focused session. `limit` defaults to 10, at most 100
 
 const REVIEW: &str = concat!(
     "Record the learner's answer to a Card as pass or fail, and schedule its next review. \
-Returns when the Card is next due, the interval until then, its Item, the accepted answers to show the learner now, \
+Returns the `review_id` (for `undo_review`), when the Card is next due, the interval until then, its Item, the accepted answers to show the learner now, \
 and the Card's SRS Stage after this Review, e.g. to tell the learner it is now adept. ",
     quiz_rules!()
 );
@@ -410,6 +410,8 @@ pub struct ReviewParams {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ReviewResult {
+    /// This Review's id, to undo it with `undo_review`.
+    pub review_id: i64,
     /// When the Card is next due, UTC, RFC 3339.
     pub due: String,
     /// Time until the Card is due, e.g. "10 minutes" or "4 days".
@@ -419,6 +421,24 @@ pub struct ReviewResult {
     pub answers: Vec<String>,
     /// The Card's SRS Stage after this Review.
     pub stage: Stage,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UndoReviewParams {
+    /// The Review's id from `review`, or from a previous `undo_review`.
+    pub review_id: i64,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UndoResult {
+    pub card_id: i64,
+    pub item: Item,
+    /// When the Card is next due, UTC, RFC 3339. Null when it is new again.
+    pub due: Option<String>,
+    /// The Card's SRS Stage now.
+    pub stage: Stage,
+    /// The Card's latest Review now, to undo in turn. Null if it has none.
+    pub review_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -721,18 +741,37 @@ impl Tools {
         });
         let rating = if p.pass { Rating::Good } else { Rating::Again };
         let now = (self.clock)();
-        let (card, direction, item) = self
+        let (card, direction, item, review_id) = self
             .store
             .review(p.card_id, &fsrs, rating, now)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("unknown card id {}", p.card_id))?;
         Ok(Json(ReviewResult {
+            review_id,
             due: card.due.to_rfc3339_opts(SecondsFormat::Secs, true),
             interval: interval_text(card.due - now),
             answers: item.fields.answers(direction),
             item,
             stage: Stage::of(card.state, card.scheduled_days),
         }))
+    }
+
+    #[tool(
+        description = "Undo a Card's latest Review: the Card goes back exactly as it was before it, and the Review is removed as if it never happened. \
+Use only when the learner disputes a grade or asks to retry. To fix a grade, undo and then call `review` again with the right one. \
+Only a Card's latest Review can be undone, and not Reviews recorded before undo existed. \
+Returns the Card's id, its Item, when it is next due (null when new again), its SRS Stage, and its latest `review_id` now (null if none), which can be undone in turn.",
+        annotations(destructive_hint = true)
+    )]
+    pub async fn undo_review(
+        &self,
+        Parameters(p): Parameters<UndoReviewParams>,
+    ) -> Result<Json<UndoResult>, String> {
+        let undone = self
+            .store
+            .undo_review(p.review_id)
+            .map_err(|e| e.to_string())??;
+        Ok(Json(undone))
     }
 
     #[tool(
