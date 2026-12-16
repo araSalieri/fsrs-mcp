@@ -1,13 +1,22 @@
 use std::{path::Path, sync::Mutex};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
-use crate::tools::{AddedItem, CardRef, DeckSummary, Direction, DueCard, Item, NewItem, Stage};
+use crate::tools::{
+    AddedItem, CardRef, CardStatus, DeckSummary, Direction, DueCard, Item, ItemCards, NewItem,
+    Stage, StatsResult, StrugglingCard,
+};
 
 /// The `state` column value of a never reviewed Card.
 const STATE_NEW: i64 = State::New as i64;
+/// The `state` column value of a Card past learning.
+const STATE_REVIEW: i64 = State::Review as i64;
+/// A Struggling Card has at least this many Lapses.
+const STRUGGLING_LAPSES: i64 = 3;
+/// `get_stats` lists at most this many Struggling Cards.
+const STRUGGLING_MAX: i64 = 10;
 
 /// Schema steps, applied in order. `user_version` holds how many have run. Timestamps are UTC unix seconds. FSRS columns default to rs-fsrs's `Card::default()`, and state 0 is `State::New`.
 const MIGRATIONS: &[&str] = &["
@@ -331,6 +340,196 @@ impl Store {
         tx.commit()?;
         Ok(Some((next, direction, item)))
     }
+
+    /// Stats over Cards in `deck` and with `tag`, counting Reviews since `since`. Forecast day `i` ends at `day_ends[i]`.
+    pub fn stats(
+        &self,
+        deck: Option<&str>,
+        tag: Option<&str>,
+        since: DateTime<Utc>,
+        day_ends: [DateTime<Utc>; 7],
+    ) -> rusqlite::Result<StatsResult> {
+        let conn = self.conn.lock().unwrap();
+        // One row per Card, summed below.
+        let mut stmt = conn.prepare(
+            "SELECT i.deck, COALESCE(r.reviews, 0), COALESCE(r.passed, 0),
+                    COALESCE(r.past_learning, 0), i.kind, c.direction,
+                    c.state, c.scheduled_days, c.due
+             FROM cards c JOIN items i ON i.id = c.item_id LEFT JOIN (
+                SELECT card_id, COUNT(*) AS reviews,
+                       SUM(state_before = :review AND pass) AS passed,
+                       SUM(state_before = :review) AS past_learning
+                FROM reviews WHERE reviewed_at >= :since GROUP BY card_id
+             ) r ON r.card_id = c.id
+             WHERE (:deck IS NULL OR i.deck = :deck)
+               AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))",
+        )?;
+        let args = named_params! {
+            ":deck": deck,
+            ":tag": tag,
+            ":since": since.timestamp(),
+            ":review": STATE_REVIEW,
+        };
+        let mut rows = stmt.query(args)?;
+        let mut s = StatsResult::default();
+        while let Some(r) = rows.next()? {
+            let fsrs_state = state(r.get(6)?);
+            let stage = Stage::of(fsrs_state, r.get(7)?);
+            let due: i64 = r.get(8)?;
+            // Overdue Cards fall in day 0, as it ends first.
+            let due_day = day_ends
+                .iter()
+                .position(|end| due < end.timestamp())
+                .filter(|_| fsrs_state != State::New);
+            let counts = (r.get(1)?, r.get(2)?, r.get(3)?);
+            for stats in [
+                &mut s.total,
+                s.decks.entry(r.get(0)?).or_default(),
+                s.kinds.entry(r.get(4)?).or_default(),
+                s.directions.entry(r.get(5)?).or_default(),
+            ] {
+                stats.add_card(stage, due_day, counts.0, counts.1, counts.2);
+            }
+        }
+        Ok(s)
+    }
+
+    /// Up to `STRUGGLING_MAX` Struggling Cards in `deck` and with `tag`, most Lapses first, then by id.
+    pub fn struggling(
+        &self,
+        deck: Option<&str>,
+        tag: Option<&str>,
+    ) -> rusqlite::Result<Vec<StrugglingCard>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT c.id, c.direction, c.lapses, i.id, i.deck, i.fields, i.tags
+             FROM cards c JOIN items i ON i.id = c.item_id
+             WHERE c.lapses >= :min_lapses AND (:deck IS NULL OR i.deck = :deck)
+               AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))
+             ORDER BY c.lapses DESC, c.id LIMIT :max",
+        )?;
+        let args = named_params! {
+            ":deck": deck,
+            ":tag": tag,
+            ":min_lapses": STRUGGLING_LAPSES,
+            ":max": STRUGGLING_MAX,
+        };
+        stmt.query_map(args, |r| {
+            Ok(StrugglingCard {
+                id: r.get(0)?,
+                direction: Direction::parse(&r.get::<_, String>(1)?),
+                lapses: r.get(2)?,
+                item: item(r, 3)?,
+            })
+        })?
+        .collect()
+    }
+    /// Item `id`, if there is one.
+    pub fn item(&self, id: i64) -> rusqlite::Result<Option<Item>> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT id, deck, fields, tags FROM items WHERE id = ?1",
+                [id],
+                |r| item(r, 0),
+            )
+            .optional()
+    }
+
+    /// Saves an already validated `item`'s fields and tags, adds the Cards its fields now need as New and deletes those they no longer need with their Reviews, all or nothing.
+    pub fn update_item(&self, item: Item, now: DateTime<Utc>) -> rusqlite::Result<ItemCards> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE items SET written_form = ?2, fields = ?3, tags = ?4 WHERE id = ?1",
+            params![
+                item.id,
+                item.fields.written_form(),
+                serde_json::to_string(&item.fields).unwrap(),
+                serde_json::to_string(&item.tags).unwrap()
+            ],
+        )?;
+        let directions: Vec<_> = item
+            .fields
+            .directions()
+            .iter()
+            .map(|d| d.as_str())
+            .collect();
+        tx.execute(
+            "DELETE FROM cards WHERE item_id = ?1 AND direction NOT IN (SELECT value FROM json_each(?2))",
+            params![item.id, serde_json::to_string(&directions).unwrap()],
+        )?;
+        for direction in directions {
+            tx.execute(
+                "INSERT OR IGNORE INTO cards (item_id, direction, created_at, due, last_review)
+                 VALUES (?1, ?2, ?3, ?3, ?3)",
+                params![item.id, direction, now.timestamp()],
+            )?;
+        }
+        let updated = item_cards(&tx, item)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Deletes Item `id` with its Cards and their Reviews. Returns false if there is no such Item.
+    pub fn delete_item(&self, id: i64) -> rusqlite::Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.execute("DELETE FROM items WHERE id = ?1", [id])? > 0)
+    }
+
+    /// Items whose text fields contain `query` ignoring ASCII case, optionally only in `deck`, of `kind` and with `tag`, oldest first, each with its Cards.
+    pub fn find_items(
+        &self,
+        query: Option<&str>,
+        deck: Option<&str>,
+        kind: Option<&str>,
+        tag: Option<&str>,
+        limit: u32,
+    ) -> rusqlite::Result<Vec<ItemCards>> {
+        let conn = self.conn.lock().unwrap();
+        let items = conn
+            .prepare(
+                "SELECT i.id, i.deck, i.fields, i.tags FROM items i
+                 WHERE (:deck IS NULL OR i.deck = :deck) AND (:kind IS NULL OR i.kind = :kind)
+                   AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))
+                   AND (:query IS NULL OR EXISTS (
+                       SELECT 1 FROM json_tree(i.fields)
+                       WHERE type = 'text' AND key IS NOT 'kind'
+                         AND instr(lower(value), lower(:query)) > 0))
+                 ORDER BY i.id LIMIT :limit",
+            )?
+            .query_map(
+                named_params! {
+                    ":query": query,
+                    ":deck": deck,
+                    ":kind": kind,
+                    ":tag": tag,
+                    ":limit": limit,
+                },
+                |r| item(r, 0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        items.into_iter().map(|i| item_cards(&conn, i)).collect()
+    }
+}
+
+/// `item` with each of its Cards, in the order they were made.
+fn item_cards(conn: &Connection, item: Item) -> rusqlite::Result<ItemCards> {
+    let cards = conn
+        .prepare("SELECT id, direction, state, scheduled_days, due FROM cards WHERE item_id = ?1 ORDER BY id")?
+        .query_map([item.id], |r| {
+            let stage = Stage::of(state(r.get(2)?), r.get(3)?);
+            let due = DateTime::from_timestamp(r.get(4)?, 0).unwrap();
+            Ok(CardStatus {
+                id: r.get(0)?,
+                direction: Direction::parse(&r.get::<_, String>(1)?),
+                stage,
+                due: (stage != Stage::New).then(|| due.to_rfc3339_opts(SecondsFormat::Secs, true)),
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ItemCards { item, cards })
 }
 
 /// Reads columns `id, deck, fields, tags` of `items`, from column `at`.

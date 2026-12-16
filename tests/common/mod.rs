@@ -9,8 +9,9 @@ use fsrs_mcp::{
     config::Config,
     store::Store,
     tools::{
-        AddItemsParams, AddedItem, DeckCap, DeckSummary, Direction, DueCard, GetDueParams,
-        ItemFields, NewItem, ReviewParams, ReviewResult, SetDeckNewPerDayParams, Tools,
+        AddItemsParams, AddedItem, DeckCap, DeckSummary, DeleteItemParams, Direction, DueCard,
+        FindItemsParams, GetDueParams, GetStatsParams, ItemCards, ItemFields, NewItem,
+        ReviewParams, ReviewResult, SetDeckNewPerDayParams, StatsResult, Tools, UpdateItemParams,
     },
 };
 use rmcp::{Json, handler::server::wrapper::Parameters};
@@ -116,6 +117,23 @@ impl Harness {
             .map(|Json(r)| r)
     }
 
+    pub async fn get_stats(
+        &self,
+        days: Option<i64>,
+        deck: Option<&str>,
+        tag: Option<&str>,
+    ) -> Result<StatsResult, String> {
+        let params = GetStatsParams {
+            days,
+            deck: deck.map(Into::into),
+            tag: tag.map(Into::into),
+        };
+        self.tools
+            .get_stats(Parameters(params))
+            .await
+            .map(|Json(r)| r)
+    }
+
     pub async fn list_decks(&self) -> Result<Vec<DeckSummary>, String> {
         self.tools.list_decks().await.map(|Json(r)| r.decks)
     }
@@ -129,6 +147,23 @@ impl Harness {
     /// Moves the clock to when a reviewed Card is next due.
     pub fn advance_to(&self, r: &ReviewResult) {
         *self.now.lock().unwrap() = due(r);
+    }
+
+    pub async fn find_items(&self, p: FindItemsParams) -> Result<Vec<ItemCards>, String> {
+        self.tools
+            .find_items(Parameters(p))
+            .await
+            .map(|Json(r)| r.items)
+    }
+
+    pub async fn update_item(&self, p: UpdateItemParams) -> Result<ItemCards, String> {
+        self.tools.update_item(Parameters(p)).await.map(|Json(r)| r)
+    }
+
+    pub async fn delete_item(&self, item_id: i64) -> Result<String, String> {
+        self.tools
+            .delete_item(Parameters(DeleteItemParams { item_id }))
+            .await
     }
 }
 

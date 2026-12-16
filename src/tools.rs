@@ -1,6 +1,6 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use chrono::{DateTime, Days, NaiveDate, SecondsFormat, TimeDelta, Utc};
 use rmcp::{
     Json, ServerHandler, handler::server::wrapper::Parameters, tool, tool_handler, tool_router,
 };
@@ -54,6 +54,16 @@ Returns when the Card is next due, the interval until then, its Item, the accept
 and the Card's SRS Stage after this review, e.g. to tell the learner it is now adept. ",
     quiz_rules!()
 );
+
+const GET_STATS: &str = "Show how the learner is doing: Reviews and Retention over the last `days` local days (default 30), \
+Cards in each SRS Stage, Cards due on each of the next 7 local days, per deck, per kind, per direction and in total, \
+and the `struggling` Cards (3 or more Lapses) with their Items. \
+Call it when the learner asks about their progress, e.g. \"how am I doing?\". \
+Retention is the share of passed Reviews of Cards past learning. Compare it with the desired retention setting FSRS schedules for: \
+well below it means the Cards are too hard or the target too high, and a few Reviews say little. \
+A kind or direction well below the rest, such as listening or production, is a weak spot to point out. \
+Offer to drill the struggling Cards, or to rewrite their Items with `update_item` (e.g. a clearer meaning). \
+Filter by deck or tag to narrow every count.";
 
 /// An Item's kind and the fields that kind needs, tagged by `kind`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -446,6 +456,182 @@ pub struct Decks {
     pub decks: Vec<DeckSummary>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetStatsParams {
+    /// How many local days back to count, today included. Default 30, at least 1.
+    pub days: Option<i64>,
+    /// Only this deck.
+    pub deck: Option<String>,
+    /// Only Cards whose Item has this tag.
+    pub tag: Option<String>,
+}
+
+/// Stats for a group of Cards.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct Stats {
+    /// Every Review in the window, including Reviews of Learning Cards.
+    pub reviews: i64,
+    /// Passed Reviews divided by Reviews of Cards past learning, in the window. Null when there were none.
+    pub retention: Option<f64>,
+    /// Cards in each SRS Stage now.
+    pub stages: StageCounts,
+    /// Cards due on each of the next 7 local days, today first. Today includes overdue Cards. New Cards are left out.
+    pub forecast: [i64; 7],
+    #[serde(skip)]
+    passed: i64,
+    #[serde(skip)]
+    past_learning: i64,
+}
+
+impl Stats {
+    /// Counts one Card in SRS Stage `stage`, due on forecast day `due_day` if any, with these Reviews in the window.
+    pub(crate) fn add_card(
+        &mut self,
+        stage: Stage,
+        due_day: Option<usize>,
+        reviews: i64,
+        passed: i64,
+        past_learning: i64,
+    ) {
+        *self.stages.get_mut(stage) += 1;
+        if let Some(day) = due_day {
+            self.forecast[day] += 1;
+        }
+        self.reviews += reviews;
+        self.passed += passed;
+        self.past_learning += past_learning;
+        // From the summed counts, never an average of averages.
+        self.retention =
+            (self.past_learning > 0).then(|| self.passed as f64 / self.past_learning as f64);
+    }
+}
+
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct StageCounts {
+    pub new: i64,
+    pub beginner: i64,
+    pub adept: i64,
+    pub seasoned: i64,
+    pub expert: i64,
+    pub master: i64,
+}
+
+impl StageCounts {
+    fn get_mut(&mut self, stage: Stage) -> &mut i64 {
+        match stage {
+            Stage::New => &mut self.new,
+            Stage::Beginner => &mut self.beginner,
+            Stage::Adept => &mut self.adept,
+            Stage::Seasoned => &mut self.seasoned,
+            Stage::Expert => &mut self.expert,
+            Stage::Master => &mut self.master,
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct StatsResult {
+    /// Per deck with a Card matching the filters.
+    pub decks: BTreeMap<String, Stats>,
+    /// Over every Card matching the filters.
+    pub total: Stats,
+    /// Per Item kind, e.g. "word".
+    pub kinds: BTreeMap<String, Stats>,
+    /// Per Card direction, e.g. "listening".
+    pub directions: BTreeMap<String, Stats>,
+    /// Up to 10 Struggling Cards matching the filters, most Lapses first.
+    pub struggling: Vec<StrugglingCard>,
+}
+
+/// A Card with 3 or more Lapses.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct StrugglingCard {
+    pub id: i64,
+    pub direction: Direction,
+    pub item: Item,
+    /// Lapses over all time.
+    pub lapses: i64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FindItemsParams {
+    /// Text to find in the written form, reading, meanings, or a basic prompt and answers, ignoring case. Omit to list every Item.
+    pub query: Option<String>,
+    /// Only Items in this deck.
+    pub deck: Option<String>,
+    /// Only Items of this kind: "kanji", "word", "phrase" or "basic".
+    pub kind: Option<String>,
+    /// Only Items with this tag.
+    pub tag: Option<String>,
+    /// How many Items to return, default 20, at most 100.
+    pub limit: Option<u32>,
+}
+
+/// One of an Item's Cards and how far along it is.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CardStatus {
+    pub id: i64,
+    pub direction: Direction,
+    pub stage: Stage,
+    /// When the Card is next due, UTC, RFC 3339. Null while it is new.
+    pub due: Option<String>,
+}
+
+/// An Item with each of its Cards.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ItemCards {
+    #[serde(flatten)]
+    pub item: Item,
+    pub cards: Vec<CardStatus>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FoundItems {
+    pub items: Vec<ItemCards>,
+}
+
+/// Fields to change. Each one left out keeps its current value. Give only fields the Item's kind has.
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct FieldChanges {
+    /// New written form (kanji, word or phrase).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub written_form: Option<String>,
+    /// New reading in kana (word or phrase).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reading: Option<String>,
+    /// New full list of meanings (kanji, word or phrase).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meanings: Option<Vec<String>>,
+    /// New full list of on readings (kanji).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_readings: Option<Vec<String>>,
+    /// New full list of kun readings (kanji).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kun_readings: Option<Vec<String>>,
+    /// New prompt (basic).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// New full list of accepted answers (basic).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UpdateItemParams {
+    /// The Item's id, e.g. from `find_items`.
+    pub item_id: i64,
+    #[serde(flatten)]
+    pub fields: FieldChanges,
+    /// New full list of tags. Omit to keep the current ones.
+    pub tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DeleteItemParams {
+    /// The Item's id, e.g. from `find_items`.
+    pub item_id: i64,
+}
+
 /// The MCP tool handler. `clock` gives "now", so tests can control time.
 #[derive(Clone)]
 pub struct Tools {
@@ -471,7 +657,10 @@ impl Tools {
     ) -> Result<Json<AddItemsResult>, String> {
         clean_deck(&mut p.deck)?;
         for (i, item) in (1..).zip(&mut p.items) {
-            item.fields.clean().map_err(|e| format!("item {i}: {e}"))?;
+            item.fields
+                .clean()
+                .and_then(|()| clean_tags(&mut item.tags))
+                .map_err(|e| format!("item {i}: {e}"))?;
         }
         for (i, item) in (1..).zip(&p.items) {
             let (kind, form) = (item.fields.kind(), item.fields.written_form());
@@ -482,16 +671,8 @@ impl Tools {
                     j + 1
                 ));
             }
-            if let Some(id) = self
-                .store
-                .item_id(&p.deck, kind, form)
-                .map_err(|e| e.to_string())?
-            {
-                return Err(format!(
-                    "item {i}: deck {:?} already has the {kind} {form:?}, with id {id}",
-                    p.deck
-                ));
-            }
+            self.check_unique(&p.deck, &item.fields, None)
+                .map_err(|e| format!("item {i}: {e}"))?;
         }
         let items = self
             .store
@@ -584,22 +765,156 @@ Change a deck's cap with `set_deck_new_per_day`.",
             .map_err(|e| e.to_string())?;
         Ok(Json(Decks { decks }))
     }
+
+    #[tool(description = GET_STATS, annotations(read_only_hint = true))]
+    pub async fn get_stats(
+        &self,
+        Parameters(p): Parameters<GetStatsParams>,
+    ) -> Result<Json<StatsResult>, String> {
+        let days = p.days.unwrap_or(30);
+        if days < 1 {
+            return Err(format!("days must be at least 1, got {days}"));
+        }
+        let today = self.today((self.clock)());
+        // More days than the calendar holds means all time.
+        let since = today
+            .checked_sub_days(Days::new(days as u64 - 1))
+            .and_then(|d| self.local_midnight(d))
+            .unwrap_or(DateTime::<Utc>::MIN_UTC);
+        let day_ends = std::array::from_fn(|i| {
+            today
+                .checked_add_days(Days::new(i as u64 + 1))
+                .and_then(|d| self.local_midnight(d))
+                .unwrap_or(DateTime::<Utc>::MAX_UTC)
+        });
+        let (deck, tag) = (
+            p.deck.as_deref().map(str::trim),
+            p.tag.as_deref().map(str::trim),
+        );
+        let mut stats = self
+            .store
+            .stats(deck, tag, since, day_ends)
+            .map_err(|e| e.to_string())?;
+        stats.struggling = self
+            .store
+            .struggling(deck, tag)
+            .map_err(|e| e.to_string())?;
+        Ok(Json(stats))
+    }
+
+    #[tool(
+        description = "Find Items by text in their written form, reading, meanings, or a basic prompt and answers, ignoring case, to get their ids for `update_item` or `delete_item`. Filter by deck, kind or tag. Returns each Item with its Cards' SRS Stage and next due, oldest Item first.",
+        annotations(read_only_hint = true)
+    )]
+    pub async fn find_items(
+        &self,
+        Parameters(p): Parameters<FindItemsParams>,
+    ) -> Result<Json<FoundItems>, String> {
+        let items = self
+            .store
+            .find_items(
+                trimmed(&p.query),
+                trimmed(&p.deck),
+                trimmed(&p.kind),
+                trimmed(&p.tag),
+                p.limit.unwrap_or(20).min(100),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(Json(FoundItems { items }))
+    }
+
+    #[tool(
+        description = "Change an Item's fields or tags. Only the fields given change, and every Card keeps its schedule and history. \
+If the change alters which Cards the Item needs (e.g. a kana-only word gains kanji and so a reading Card), the new Card starts as new and a Card no longer needed is deleted with its history. \
+Validated like `add_items`; a change that would duplicate another Item in the deck is refused. Returns the Item with its Cards.",
+        annotations(destructive_hint = false)
+    )]
+    pub async fn update_item(
+        &self,
+        Parameters(p): Parameters<UpdateItemParams>,
+    ) -> Result<Json<ItemCards>, String> {
+        let id = p.item_id;
+        let mut item = self
+            .store
+            .item(id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("unknown item id {id}"))?;
+        let kind = item.fields.kind();
+        let mut fields = serde_json::to_value(&item.fields).unwrap();
+        for (key, value) in serde_json::to_value(p.fields).unwrap().as_object().unwrap() {
+            let Some(old) = fields.get_mut(key) else {
+                return Err(format!("a {kind} has no {key}"));
+            };
+            *old = value.clone();
+        }
+        item.fields = serde_json::from_value(fields).unwrap();
+        item.fields.clean()?;
+        if let Some(mut tags) = p.tags {
+            clean_tags(&mut tags)?;
+            item.tags = tags;
+        }
+        self.check_unique(&item.deck, &item.fields, Some(id))?;
+        let updated = self
+            .store
+            .update_item(item, (self.clock)())
+            .map_err(|e| e.to_string())?;
+        Ok(Json(updated))
+    }
+
+    #[tool(
+        description = "Delete an Item with all its Cards and their review history, for good. Use only when the learner asks to remove it.",
+        annotations(destructive_hint = true)
+    )]
+    pub async fn delete_item(
+        &self,
+        Parameters(DeleteItemParams { item_id }): Parameters<DeleteItemParams>,
+    ) -> Result<String, String> {
+        match self.store.delete_item(item_id) {
+            Ok(true) => Ok(format!("deleted item {item_id}")),
+            Ok(false) => Err(format!("unknown item id {item_id}")),
+            Err(e) => Err(e.to_string()),
+        }
+    }
 }
 
 impl Tools {
-    /// The latest local midnight in `TZ` at or before `now`, as UTC.
-    fn day_start(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+    /// The local date in `TZ` at `now`.
+    fn today(&self, now: DateTime<Utc>) -> NaiveDate {
+        now.with_timezone(&self.config.tz).date_naive()
+    }
+
+    /// When local day `day` starts in `TZ`, as UTC.
+    fn local_midnight(&self, day: NaiveDate) -> Option<DateTime<Utc>> {
         let tz = self.config.tz;
-        let today = now.with_timezone(&tz).date_naive();
         // A DST gap can skip midnight; the day then starts at the first whole hour that exists.
         (0..24)
-            .find_map(|h| {
-                today
-                    .and_hms_opt(h, 0, 0)?
-                    .and_local_timezone(tz)
-                    .earliest()
-            })
-            .map_or(now, |t| t.with_timezone(&Utc))
+            .find_map(|h| day.and_hms_opt(h, 0, 0)?.and_local_timezone(tz).earliest())
+            .map(|t| t.with_timezone(&Utc))
+    }
+
+    /// The latest local midnight in `TZ` at or before `now`, as UTC.
+    fn day_start(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        self.local_midnight(self.today(now)).unwrap_or(now)
+    }
+
+    /// Refuses `fields` if an Item in `deck` other than `except` has the same kind and Written Form.
+    fn check_unique(
+        &self,
+        deck: &str,
+        fields: &ItemFields,
+        except: Option<i64>,
+    ) -> Result<(), String> {
+        let (kind, form) = (fields.kind(), fields.written_form());
+        match self
+            .store
+            .item_id(deck, kind, form)
+            .map_err(|e| e.to_string())?
+        {
+            Some(id) if Some(id) != except => Err(format!(
+                "deck {deck:?} already has the {kind} {form:?}, with id {id}"
+            )),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -615,6 +930,11 @@ fn interval_text(d: TimeDelta) -> String {
     format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
+/// A filter trimmed, or None if left out or blank.
+fn trimmed(s: &Option<String>) -> Option<&str> {
+    s.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
 fn trim(s: &mut String) {
     *s = s.trim().to_string();
 }
@@ -627,6 +947,15 @@ fn clean_all(list: &mut [String], err: &'static str) -> Result<(), &'static str>
     list.iter_mut().for_each(trim);
     if list.is_empty() || list.iter().any(String::is_empty) {
         return Err(err);
+    }
+    Ok(())
+}
+
+/// Trims every Tag and rejects an empty one.
+fn clean_tags(tags: &mut [String]) -> Result<(), &'static str> {
+    tags.iter_mut().for_each(trim);
+    if tags.iter().any(String::is_empty) {
+        return Err("no tag may be empty");
     }
     Ok(())
 }
