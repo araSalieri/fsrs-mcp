@@ -163,19 +163,23 @@ impl Store {
             .optional()
     }
 
-    /// Cards to quiz now, optionally only in `deck` and with `tag`: reviewed Cards due at or before `now`, oldest due first, then New Cards in the order their Items were added.
+    /// Cards to quiz now, optionally only in `deck` and with `tag`: reviewed Cards due at or before `now`, oldest due first, then New Cards in the order their Items were added. Leaves out Cards with a Sibling Card reviewed since `day_start`.
     pub fn due_cards(
         &self,
         deck: Option<&str>,
         tag: Option<&str>,
         limit: u32,
         now: DateTime<Utc>,
+        day_start: DateTime<Utc>,
     ) -> rusqlite::Result<Vec<DueCard>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT c.id, c.direction, i.id, i.deck, i.fields, i.tags, c.state, c.scheduled_days
              FROM cards c JOIN items i ON i.id = c.item_id
              WHERE (c.state = :new OR c.due <= :now) AND (:deck IS NULL OR i.deck = :deck)
+               AND NOT EXISTS (SELECT 1 FROM cards s JOIN reviews r ON r.card_id = s.id
+                               WHERE s.item_id = c.item_id AND s.id != c.id
+                                 AND r.reviewed_at >= :day_start)
                AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))
              ORDER BY c.state = :new, CASE WHEN c.state = :new THEN i.created_at ELSE c.due END,
                       i.id, c.id
@@ -186,6 +190,7 @@ impl Store {
             ":tag": tag,
             ":limit": limit,
             ":now": now.timestamp(),
+            ":day_start": day_start.timestamp(),
             ":new": STATE_NEW,
         };
         stmt.query_map(args, |r| {
