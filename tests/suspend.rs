@@ -9,21 +9,16 @@ use fsrs_mcp::{config::Config, store::Store};
 fn suspend(item_id: i64, suspended: bool) -> UpdateItemParams {
     UpdateItemParams {
         item_id,
-        fields: FieldChanges::default(),
-        tags: None,
         suspended: Some(suspended),
+        ..Default::default()
     }
 }
 
 /// Every Item, only Suspended Items or only active ones.
 fn find(suspended: Option<bool>) -> FindItemsParams {
     FindItemsParams {
-        query: None,
-        deck: None,
-        kind: None,
-        tag: None,
         suspended,
-        limit: None,
+        ..Default::default()
     }
 }
 
@@ -165,8 +160,8 @@ async fn changing_a_suspended_items_fields_or_tags_keeps_it_suspended() {
                 ..Default::default()
             },
             tags: Some(common::strings(&["animals"])),
-            suspended: None,
-            ..suspend(id, true)
+            item_id: id,
+            ..Default::default()
         })
         .await
         .unwrap();

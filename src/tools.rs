@@ -8,7 +8,10 @@ use rs_fsrs::{FSRS, Rating, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{config::Config, store::Store};
+use crate::{
+    config::Config,
+    store::{Reviewed, Store, UndoRefusal},
+};
 
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
@@ -578,7 +581,7 @@ pub struct StrugglingCard {
     pub lapses: i64,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct FindItemsParams {
     /// Text to find in the Written Form, Reading, Meanings, or a Basic prompt and answers, ignoring case. Omit to list every Item.
     pub query: Option<String>,
@@ -645,7 +648,7 @@ pub struct FieldChanges {
     pub answers: Option<Vec<String>>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct UpdateItemParams {
     /// The Item's id, e.g. from `find_items`.
     pub item_id: i64,
@@ -744,7 +747,12 @@ impl Tools {
         });
         let rating = if p.pass { Rating::Good } else { Rating::Again };
         let now = (self.clock)();
-        let (card, direction, item, review_id) = self
+        let Reviewed {
+            card,
+            direction,
+            item,
+            review_id,
+        } = self
             .store
             .review(p.card_id, &fsrs, rating, now)
             .map_err(|e| e.to_string())?
@@ -760,7 +768,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Undo a Card's latest Review: the Card goes back exactly as it was before it, and the Review is removed as if it never happened. \
+        description = "Undo a Card's latest Review: the Card goes back as it was before it, and the Review is removed as if it never happened. \
 Use only when the learner disputes a grade or asks to retry. To fix a grade, undo and then call `review` again with the right one. \
 Only a Card's latest Review can be undone, and not Reviews recorded before undo existed. \
 Returns the Card's id, its Item, when it is next due (null when new again), its SRS Stage, and its latest `review_id` now (null if none), which can be undone in turn.",
@@ -770,11 +778,17 @@ Returns the Card's id, its Item, when it is next due (null when new again), its 
         &self,
         Parameters(p): Parameters<UndoReviewParams>,
     ) -> Result<Json<UndoResult>, String> {
-        let undone = self
-            .store
-            .undo_review(p.review_id)
-            .map_err(|e| e.to_string())??;
-        Ok(Json(undone))
+        let id = p.review_id;
+        match self.store.undo_review(id).map_err(|e| e.to_string())? {
+            Ok(undone) => Ok(Json(undone)),
+            Err(UndoRefusal::UnknownId) => Err(format!("unknown review id {id}")),
+            Err(UndoRefusal::RecordedBeforeUndo) => Err(format!(
+                "review {id} was recorded before undo existed and can't be undone"
+            )),
+            Err(UndoRefusal::NotLatest) => Err(format!(
+                "review {id} is not its card's latest review; only the latest can be undone"
+            )),
+        }
     }
 
     #[tool(

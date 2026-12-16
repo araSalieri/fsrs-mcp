@@ -85,6 +85,22 @@ pub const MIGRATIONS: &[&str] = &["
     ALTER TABLE reviews ADD COLUMN last_review_before INTEGER;
 "];
 
+/// Why `Store::undo_review` refused a Review.
+#[derive(Debug)]
+pub enum UndoRefusal {
+    UnknownId,
+    RecordedBeforeUndo,
+    NotLatest,
+}
+
+/// A Card rescheduled by `Store::review`, with the id of the Review recorded.
+pub struct Reviewed {
+    pub card: FsrsCard,
+    pub direction: Direction,
+    pub item: Item,
+    pub review_id: i64,
+}
+
 /// The single SQLite connection. One user, so one mutex is enough.
 pub struct Store {
     conn: Mutex<Connection>,
@@ -300,14 +316,14 @@ impl Store {
         .collect()
     }
 
-    /// Schedules Card `id` with `rating` and records the Review with the Card's state before it, all or nothing. Returns the rescheduled Card with its direction, Item and the Review's id, or None if there is no such Card.
+    /// Schedules Card `id` with `rating` and records the Review with the Card's state before it, all or nothing. Returns the rescheduled Card, or None if there is no such Card.
     pub fn review(
         &self,
         id: i64,
         fsrs: &FSRS,
         rating: Rating,
         now: DateTime<Utc>,
-    ) -> rusqlite::Result<Option<(FsrsCard, Direction, Item, i64)>> {
+    ) -> rusqlite::Result<Option<Reviewed>> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let Some((card, direction, item)) = tx
@@ -357,14 +373,19 @@ impl Store {
         )?;
         let review_id = tx.last_insert_rowid();
         tx.commit()?;
-        Ok(Some((next, direction, item, review_id)))
+        Ok(Some(Reviewed {
+            card: next,
+            direction,
+            item,
+            review_id,
+        }))
     }
 
-    /// Puts Review `id`'s Card back as it was before it and deletes the Review, all or nothing. Refuses, with the reason, a Review that is unknown, recorded before undo existed, or not its Card's latest.
-    pub fn undo_review(&self, id: i64) -> rusqlite::Result<Result<UndoResult, String>> {
+    /// Puts Review `id`'s Card back as it was before it and deletes the Review, all or nothing. Refuses a Review that is unknown, recorded before undo existed, or not its Card's latest.
+    pub fn undo_review(&self, id: i64) -> rusqlite::Result<Result<UndoResult, UndoRefusal>> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        let Some((card_id, before, later)) = tx
+        let Some((card_id, before, has_later_review)) = tx
             .query_row(
                 "SELECT r.due_before, r.stability_before, r.difficulty_before,
                         r.elapsed_days_before, r.scheduled_days_before, r.reps_before,
@@ -383,17 +404,13 @@ impl Store {
             )
             .optional()?
         else {
-            return Ok(Err(format!("unknown review id {id}")));
+            return Ok(Err(UndoRefusal::UnknownId));
         };
         let Some(before) = before else {
-            return Ok(Err(format!(
-                "review {id} was recorded before undo existed and can't be undone"
-            )));
+            return Ok(Err(UndoRefusal::RecordedBeforeUndo));
         };
-        if later {
-            return Ok(Err(format!(
-                "review {id} is not its card's latest review; only the latest can be undone"
-            )));
+        if has_later_review {
+            return Ok(Err(UndoRefusal::NotLatest));
         }
         set_card(&tx, card_id, &before)?;
         tx.execute("DELETE FROM reviews WHERE id = ?1", [id])?;
@@ -415,8 +432,7 @@ impl Store {
         Ok(Ok(UndoResult {
             card_id,
             item,
-            due: (stage != Stage::New)
-                .then(|| before.due.to_rfc3339_opts(SecondsFormat::Secs, true)),
+            due: next_due(stage, before.due),
             stage,
             review_id,
         }))
@@ -527,9 +543,9 @@ impl Store {
     ) -> rusqlite::Result<ItemCards> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        tx.execute(
+        let suspended = tx.query_row(
             "UPDATE items SET written_form = ?2, fields = ?3, tags = ?4,
-                suspended = COALESCE(?5, suspended) WHERE id = ?1",
+                suspended = COALESCE(?5, suspended) WHERE id = ?1 RETURNING suspended",
             params![
                 item.id,
                 item.fields.written_form(),
@@ -537,6 +553,7 @@ impl Store {
                 serde_json::to_string(&item.tags).unwrap(),
                 suspended
             ],
+            |r| r.get(0),
         )?;
         let directions: Vec<_> = item
             .fields
@@ -555,7 +572,7 @@ impl Store {
                 params![item.id, direction, now.timestamp()],
             )?;
         }
-        let updated = item_cards(&tx, item)?;
+        let updated = item_cards(&tx, item, suspended)?;
         tx.commit()?;
         Ok(updated)
     }
@@ -579,7 +596,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let items = conn
             .prepare(&format!(
-                "SELECT i.id, i.deck, i.fields, i.tags FROM items i
+                "SELECT i.id, i.deck, i.fields, i.tags, i.suspended FROM items i
                  WHERE {IN_DECK_WITH_TAG} AND (:kind IS NULL OR i.kind = :kind)
                    AND (:suspended IS NULL OR i.suspended = :suspended)
                    AND (:query IS NULL OR EXISTS (
@@ -597,20 +614,18 @@ impl Store {
                     ":suspended": suspended,
                     ":limit": limit,
                 },
-                |r| item(r, 0),
+                |r| Ok((item(r, 0)?, r.get(4)?)),
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        items.into_iter().map(|i| item_cards(&conn, i)).collect()
+        items
+            .into_iter()
+            .map(|(i, suspended)| item_cards(&conn, i, suspended))
+            .collect()
     }
 }
 
-/// `item` with whether it is suspended and each of its Cards, in the order they were made.
-fn item_cards(conn: &Connection, item: Item) -> rusqlite::Result<ItemCards> {
-    let suspended = conn.query_row(
-        "SELECT suspended FROM items WHERE id = ?1",
-        [item.id],
-        |r| r.get(0),
-    )?;
+/// `item` with whether it is `suspended` and each of its Cards, in the order they were made.
+fn item_cards(conn: &Connection, item: Item, suspended: bool) -> rusqlite::Result<ItemCards> {
     let cards = conn
         .prepare("SELECT id, direction, state, scheduled_days, due FROM cards WHERE item_id = ?1 ORDER BY id")?
         .query_map([item.id], |r| {
@@ -620,7 +635,7 @@ fn item_cards(conn: &Connection, item: Item) -> rusqlite::Result<ItemCards> {
                 id: r.get(0)?,
                 direction: Direction::parse(&r.get::<_, String>(1)?),
                 stage,
-                due: (stage != Stage::New).then(|| due.to_rfc3339_opts(SecondsFormat::Secs, true)),
+                due: next_due(stage, due),
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -629,6 +644,11 @@ fn item_cards(conn: &Connection, item: Item) -> rusqlite::Result<ItemCards> {
         suspended,
         cards,
     })
+}
+
+/// When a Card in SRS Stage `stage` is next due, UTC, RFC 3339, or None for a New Card.
+fn next_due(stage: Stage, due: DateTime<Utc>) -> Option<String> {
+    (stage != Stage::New).then(|| due.to_rfc3339_opts(SecondsFormat::Secs, true))
 }
 
 /// Writes rs-fsrs Card `card`'s state to Card `id`.

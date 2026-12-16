@@ -10,9 +10,7 @@ use fsrs_mcp::tools::{
 fn update(item_id: i64) -> UpdateItemParams {
     UpdateItemParams {
         item_id,
-        fields: FieldChanges::default(),
-        tags: None,
-        suspended: None,
+        ..Default::default()
     }
 }
 
@@ -33,11 +31,7 @@ fn stages(item: &ItemCards) -> Vec<(fsrs_mcp::tools::Direction, Stage)> {
 fn query(q: &str) -> FindItemsParams {
     FindItemsParams {
         query: Some(q.into()),
-        deck: None,
-        kind: None,
-        tag: None,
-        suspended: None,
-        limit: None,
+        ..Default::default()
     }
 }
 
@@ -136,10 +130,7 @@ async fn find_filters_by_deck_kind_and_tag_and_respects_the_limit() {
     h.add_items("genki", vec![word("水", "みず", &["water"])])
         .await
         .unwrap();
-    let all = || FindItemsParams {
-        query: None,
-        ..query("")
-    };
+    let all = FindItemsParams::default;
 
     let deck = |d: &str| FindItemsParams {
         deck: Some(d.into()),
