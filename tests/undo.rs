@@ -1,7 +1,9 @@
 mod common;
 
 use common::{Harness, cards, word};
-use fsrs_mcp::tools::{Direction::*, FindItemsParams, ReviewResult, Stage::*};
+use fsrs_mcp::tools::{
+    Direction::*, FieldChanges, FindItemsParams, ReviewResult, Stage::*, UpdateItemParams,
+};
 
 /// Adds 犬 and passes its meaning Card three times, so it is past learning and due now. Returns the Card's id and its last Review.
 async fn reviewed_dog(h: &Harness) -> (i64, ReviewResult) {
@@ -194,4 +196,39 @@ async fn an_unknown_review_id_fails() {
     let err = h.undo_review(42).await.unwrap_err();
 
     assert_eq!(err, "unknown review id 42");
+}
+
+#[tokio::test]
+async fn undoing_a_review_of_a_suspended_items_card_restores_it_and_keeps_the_item_suspended() {
+    let h = Harness::new();
+    let (id, before) = reviewed_dog(&h).await;
+    let fail = h.review(id, false).await.unwrap();
+    h.update_item(UpdateItemParams {
+        item_id: before.item.id,
+        fields: FieldChanges::default(),
+        tags: None,
+        suspended: Some(true),
+    })
+    .await
+    .unwrap();
+
+    let undone = h.undo_review(fail.review_id).await.unwrap();
+
+    assert_eq!(
+        (undone.due.as_deref(), undone.stage),
+        (Some(before.due.as_str()), before.stage)
+    );
+    assert_eq!(card_status(&h).await, (before.stage, Some(before.due)));
+    let found = h
+        .find_items(FindItemsParams {
+            query: None,
+            deck: None,
+            kind: None,
+            tag: None,
+            suspended: Some(true),
+            limit: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(found[0].item.id, before.item.id);
 }

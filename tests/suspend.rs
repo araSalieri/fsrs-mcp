@@ -189,3 +189,103 @@ async fn a_suspended_item_can_be_deleted() {
 
     assert!(h.find_items(find(None)).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn list_decks_due_counts_leave_out_suspended_items_but_item_counts_keep_them() {
+    let h = Harness::new();
+    let added = h
+        .add_items(
+            "japanese",
+            vec![
+                word("犬", "いぬ", &["dog"]),
+                word("ねこ", "", &["cat"]),
+                word("とり", "", &["bird"]),
+            ],
+        )
+        .await
+        .unwrap();
+    h.review(added[0].cards[0].id, false).await.unwrap();
+    h.review(added[1].cards[0].id, false).await.unwrap();
+    h.update_item(suspend(added[0].item.id, true))
+        .await
+        .unwrap();
+    h.update_item(suspend(added[2].item.id, true))
+        .await
+        .unwrap();
+    h.advance(Duration::minutes(2));
+
+    let decks = h.list_decks().await.unwrap();
+
+    assert_eq!(
+        (decks[0].items, decks[0].new_items, decks[0].due),
+        (3, 1, 1)
+    );
+}
+
+#[tokio::test]
+async fn get_stats_stages_and_forecast_leave_out_suspended_items_but_reviews_and_retention_keep_them()
+ {
+    let h = Harness::new();
+    let added = h
+        .add_items(
+            "japanese",
+            vec![word("ねこ", "", &["cat"]), word("とり", "", &["bird"])],
+        )
+        .await
+        .unwrap();
+    let [cat, bird] = [0, 1].map(|i| added[i].cards[0].id);
+    h.review(cat, true).await.unwrap();
+    // とり graduates, then gets one pass and one fail past learning.
+    for _ in 0..3 {
+        let r = h.review(bird, true).await.unwrap();
+        h.advance_to(&r);
+    }
+    h.review(bird, false).await.unwrap();
+    h.update_item(suspend(added[1].item.id, true))
+        .await
+        .unwrap();
+
+    let s = h.get_stats(None, None, None).await.unwrap().total;
+
+    assert_eq!(
+        serde_json::to_value(&s.stages).unwrap(),
+        serde_json::json!({"new": 1, "beginner": 1, "adept": 0, "seasoned": 0, "expert": 0, "master": 0})
+    );
+    assert_eq!(s.forecast.iter().sum::<i64>(), 1);
+    assert_eq!((s.reviews, s.retention), (5, Some(0.5)));
+}
+
+#[tokio::test]
+async fn a_suspended_items_struggling_card_is_not_listed() {
+    let h = Harness::new();
+    let added = h
+        .add_items("japanese", vec![word("ねこ", "", &["cat"])])
+        .await
+        .unwrap();
+    let id = added[0].cards[0].id;
+    // Graduates, then 3 Lapses, passing back to Review after each.
+    for _ in 0..2 {
+        let r = h.review(id, true).await.unwrap();
+        h.advance_to(&r);
+    }
+    for _ in 0..3 {
+        h.review(id, false).await.unwrap();
+        h.review(id, true).await.unwrap();
+    }
+    assert_eq!(
+        h.get_stats(None, None, None).await.unwrap().struggling[0].id,
+        id
+    );
+
+    h.update_item(suspend(added[0].item.id, true))
+        .await
+        .unwrap();
+
+    assert!(
+        h.get_stats(None, None, None)
+            .await
+            .unwrap()
+            .struggling
+            .is_empty()
+    );
+}
