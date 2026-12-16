@@ -2,7 +2,7 @@ mod common;
 
 use chrono::{Duration, TimeZone, Utc};
 use common::{Harness, cards, word};
-use fsrs_mcp::tools::Direction::*;
+use fsrs_mcp::tools::{Direction::*, Stage::*};
 
 #[tokio::test]
 async fn reviewing_a_card_holds_its_sibling_cards_until_local_midnight() {
@@ -40,6 +40,43 @@ async fn reviewing_a_card_holds_its_sibling_cards_until_local_midnight() {
             ("犬", Meaning),
             ("犬", Reading),
             ("犬", Production),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_hold_covers_due_reviews_and_learning_cards() {
+    let h = Harness::new();
+    let added = h
+        .add_items("japanese", vec![word("食べる", "たべる", &["to eat"])])
+        .await
+        .unwrap();
+    let [meaning, reading, production] = [0, 1, 2].map(|i| added[0].cards[i].id);
+    // Reading becomes a Learning Card due since day 2, meaning a Review due on day 5.
+    let r = h.review(meaning, true).await.unwrap();
+    h.advance_to(&r);
+    let meaning_due = h.review(meaning, true).await.unwrap();
+    h.advance(Duration::days(1));
+    h.review(reading, true).await.unwrap();
+    h.advance_to(&meaning_due);
+    let due = h.get_due(None, None).await.unwrap();
+    let stages: Vec<_> = due.iter().map(|c| c.stage).collect();
+    assert_eq!(stages, [Beginner, Adept, New]);
+
+    h.review(production, true).await.unwrap();
+
+    assert!(h.get_due(None, None).await.unwrap().is_empty());
+    h.advance(Duration::minutes(10));
+    let due = h.get_due(None, None).await.unwrap();
+    assert_eq!(cards(&due), [("食べる", Production)]);
+    h.advance(Duration::days(1));
+    let due = h.get_due(None, None).await.unwrap();
+    assert_eq!(
+        cards(&due),
+        [
+            ("食べる", Reading),
+            ("食べる", Meaning),
+            ("食べる", Production)
         ]
     );
 }
