@@ -9,8 +9,9 @@ use fsrs_mcp::{
     config::Config,
     store::Store,
     tools::{
-        AddItemsParams, AddedItem, Direction, DueCard, FindItemsParams, GetDueParams, ItemCards,
-        ItemFields, NewItem, ReviewParams, ReviewResult, Tools, UpdateItemParams,
+        AddItemsParams, AddedItem, DeleteItemParams, Direction, DueCard, FindItemsParams,
+        GetDueParams, ItemCards, ItemFields, NewItem, ReviewParams, ReviewResult, Tools,
+        UpdateItemParams,
     },
 };
 use rmcp::{Json, handler::server::wrapper::Parameters};
@@ -115,6 +116,12 @@ impl Harness {
 
     pub async fn update_item(&self, p: UpdateItemParams) -> Result<ItemCards, String> {
         self.tools.update_item(Parameters(p)).await.map(|Json(r)| r)
+    }
+
+    pub async fn delete_item(&self, item_id: i64) -> Result<String, String> {
+        self.tools
+            .delete_item(Parameters(DeleteItemParams { item_id }))
+            .await
     }
 }
 

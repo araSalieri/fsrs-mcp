@@ -439,3 +439,51 @@ async fn tags_are_trimmed_on_add_and_update() {
     assert_eq!(updated.item.tags, ["n5", "verbs"]);
     assert_eq!(updated.item.fields, added[0].item.fields);
 }
+
+#[tokio::test]
+async fn a_deleted_item_is_gone_from_get_due_and_find_items() {
+    let h = Harness::new();
+    let added = h
+        .add_items(
+            "japanese",
+            vec![
+                word("食べる", "たべる", &["to eat"]),
+                word("飲む", "のむ", &["to drink"]),
+            ],
+        )
+        .await
+        .unwrap();
+    let (eat, drink) = (&added[0], &added[1]);
+    h.review(eat.cards[0].id, true).await.unwrap();
+
+    h.delete_item(eat.item.id).await.unwrap();
+
+    // Past the time 食べる's meaning Card would have been due again.
+    h.advance(Duration::days(1));
+    let due = h.get_due(None, None).await.unwrap();
+    assert!(!due.is_empty());
+    assert!(due.iter().all(|c| c.item.id == drink.item.id));
+    assert_eq!(forms(&h.find_items(query("")).await.unwrap()), ["飲む"]);
+    let err = h.review(eat.cards[0].id, true).await.unwrap_err();
+    assert!(err.contains("unknown card"), "{err}");
+}
+
+#[tokio::test]
+async fn unknown_item_ids_are_clear_errors() {
+    let h = Harness::new();
+    let id = h
+        .add_items("japanese", vec![word("食べる", "たべる", &["to eat"])])
+        .await
+        .unwrap()[0]
+        .item
+        .id;
+    h.delete_item(id).await.unwrap();
+
+    for err in [
+        h.update_item(update(id)).await.unwrap_err(),
+        h.delete_item(id).await.unwrap_err(),
+        h.delete_item(42).await.unwrap_err(),
+    ] {
+        assert!(err.starts_with("unknown item id"), "{err}");
+    }
+}

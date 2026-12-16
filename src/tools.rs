@@ -480,6 +480,12 @@ pub struct UpdateItemParams {
     pub tags: Option<Vec<String>>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DeleteItemParams {
+    /// The Item's id, e.g. from `find_items`.
+    pub item_id: i64,
+}
+
 /// The MCP tool handler. `clock` gives "now", so tests can control time.
 #[derive(Clone)]
 pub struct Tools {
@@ -629,6 +635,21 @@ Validated like `add_items`; a change that would duplicate another Item in the de
             .update_item(item, (self.clock)())
             .map_err(|e| e.to_string())?;
         Ok(Json(updated))
+    }
+
+    #[tool(
+        description = "Delete an Item with all its Cards and their review history, for good. Use only when the learner asks to remove it.",
+        annotations(destructive_hint = true)
+    )]
+    pub async fn delete_item(
+        &self,
+        Parameters(DeleteItemParams { item_id }): Parameters<DeleteItemParams>,
+    ) -> Result<String, String> {
+        match self.store.delete_item(item_id) {
+            Ok(true) => Ok(format!("deleted item {item_id}")),
+            Ok(false) => Err(format!("unknown item id {item_id}")),
+            Err(e) => Err(e.to_string()),
+        }
     }
 }
 

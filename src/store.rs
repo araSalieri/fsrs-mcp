@@ -310,6 +310,12 @@ impl Store {
         Ok(updated)
     }
 
+    /// Deletes Item `id` with its Cards and their Reviews. Returns false if there is no such Item.
+    pub fn delete_item(&self, id: i64) -> rusqlite::Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.execute("DELETE FROM items WHERE id = ?1", [id])? > 0)
+    }
+
     /// Items whose text fields contain `query` ignoring ASCII case, optionally only in `deck`, of `kind` and with `tag`, oldest first, each with its Cards.
     pub fn find_items(
         &self,
