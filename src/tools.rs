@@ -348,6 +348,26 @@ impl Tools {
         for (i, item) in (1..).zip(&mut p.items) {
             item.fields.clean().map_err(|e| format!("item {i}: {e}"))?;
         }
+        for (i, item) in (1..).zip(&p.items) {
+            let (kind, form) = (item.fields.kind(), item.fields.written_form());
+            let same = |o: &NewItem| o.fields.kind() == kind && o.fields.written_form() == form;
+            if let Some(j) = p.items.iter().position(same).filter(|&j| j + 1 < i) {
+                return Err(format!(
+                    "item {i}: same kind and written form as item {}",
+                    j + 1
+                ));
+            }
+            if let Some(id) = self
+                .store
+                .item_id(&p.deck, kind, form)
+                .map_err(|e| e.to_string())?
+            {
+                return Err(format!(
+                    "item {i}: deck {:?} already has the {kind} {form:?}, with id {id}",
+                    p.deck
+                ));
+            }
+        }
         let items = self
             .store
             .add_items(&p.deck, p.items, (self.clock)())

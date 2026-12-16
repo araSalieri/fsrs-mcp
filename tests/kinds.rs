@@ -136,3 +136,47 @@ async fn readings_must_be_kana_and_a_kanji_one_kanji_or_the_whole_call_is_refuse
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn an_item_with_the_same_deck_kind_and_written_form_is_refused_naming_the_existing_one() {
+    let h = Harness::new();
+    let added = h
+        .add_items(
+            "japanese",
+            vec![
+                kanji("食", &["ショク"], &[], &["eat"]),
+                word("食", "しょく", &["food"]),
+            ],
+        )
+        .await
+        .unwrap();
+    h.add_items("other", vec![word("食", "しょく", &["food"])])
+        .await
+        .unwrap();
+
+    let err = h
+        .add_items(
+            "japanese",
+            vec![word("犬", "いぬ", &["dog"]), word(" 食 ", "た", &["meal"])],
+        )
+        .await
+        .unwrap_err();
+    let in_call = h
+        .add_items(
+            "japanese",
+            vec![word("犬", "いぬ", &["dog"]), word("犬", "けん", &["dog"])],
+        )
+        .await
+        .unwrap_err();
+
+    let word_id = added[1].item.id;
+    assert!(err.starts_with("item 2:"), "{err}");
+    assert!(err.contains(&format!("id {word_id}")), "{err}");
+    assert!(err.contains("食"), "{err}");
+    assert!(in_call.starts_with("item 2:"), "{in_call}");
+    assert!(in_call.contains("item 1"), "{in_call}");
+    assert_eq!(
+        h.get_due(Some("japanese"), Some(100)).await.unwrap().len(),
+        5
+    );
+}

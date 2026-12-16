@@ -2,7 +2,7 @@ use std::{path::Path, sync::Mutex};
 
 use chrono::{DateTime, Utc};
 use rs_fsrs::State;
-use rusqlite::{Connection, named_params, params};
+use rusqlite::{Connection, OptionalExtension, named_params, params};
 
 use crate::tools::{AddedItem, CardRef, Direction, DueCard, Item, ItemFields, NewItem};
 
@@ -135,6 +135,24 @@ impl Store {
         }
         tx.commit()?;
         Ok(added)
+    }
+
+    /// The id of the Item in `deck` with this kind and Written Form, if any.
+    pub fn item_id(
+        &self,
+        deck: &str,
+        kind: &str,
+        written_form: &str,
+    ) -> rusqlite::Result<Option<i64>> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM items WHERE deck = ?1 AND kind = ?2 AND written_form = ?3",
+                params![deck, kind, written_form],
+                |r| r.get(0),
+            )
+            .optional()
     }
 
     /// Cards to quiz now, optionally only in `deck`: New Cards in the order their Items were added.
