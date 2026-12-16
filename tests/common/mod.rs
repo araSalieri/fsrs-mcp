@@ -11,7 +11,8 @@ use fsrs_mcp::{
     tools::{
         AddItemsParams, AddedItem, DeckCap, DeckSummary, DeleteItemParams, Direction, DueCard,
         FindItemsParams, GetDueParams, GetStatsParams, ItemCards, ItemFields, NewItem,
-        ReviewParams, ReviewResult, SetDeckNewPerDayParams, StatsResult, Tools, UpdateItemParams,
+        ReviewParams, ReviewResult, SetDeckNewPerDayParams, StatsResult, Tools, UndoResult,
+        UndoReviewParams, UpdateItemParams,
     },
 };
 use rmcp::{Json, handler::server::wrapper::Parameters};
@@ -99,6 +100,13 @@ impl Harness {
     pub async fn review(&self, card_id: i64, pass: bool) -> Result<ReviewResult, String> {
         self.tools
             .review(Parameters(ReviewParams { card_id, pass }))
+            .await
+            .map(|Json(r)| r)
+    }
+
+    pub async fn undo_review(&self, review_id: i64) -> Result<UndoResult, String> {
+        self.tools
+            .undo_review(Parameters(UndoReviewParams { review_id }))
             .await
             .map(|Json(r)| r)
     }

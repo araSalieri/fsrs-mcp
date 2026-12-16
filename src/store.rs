@@ -8,7 +8,7 @@ use rusqlite::{
 
 use crate::tools::{
     AddedItem, CardRef, CardStatus, DeckSummary, Direction, DueCard, Item, ItemCards, NewItem,
-    Stage, StatsResult, StrugglingCard,
+    Stage, StatsResult, StrugglingCard, UndoResult,
 };
 
 /// The `state` column value of a never reviewed Card.
@@ -26,8 +26,8 @@ const IN_DECK_WITH_TAG: &str = "(:deck IS NULL OR i.deck = :deck)
 const IS_NEW_ITEM: &str =
     "NOT EXISTS (SELECT 1 FROM cards n WHERE n.item_id = i.id AND n.state != :new)";
 
-/// Schema steps, applied in order. `user_version` holds how many have run. Timestamps are UTC unix seconds. FSRS columns default to rs-fsrs's `Card::default()`, and state 0 is `State::New`.
-const MIGRATIONS: &[&str] = &["
+/// Schema steps, applied in order, public so tests can build an older database. `user_version` holds how many have run. Timestamps are UTC unix seconds. FSRS columns default to rs-fsrs's `Card::default()`, and state 0 is `State::New`.
+pub const MIGRATIONS: &[&str] = &["
     -- `fields` is the Item's `ItemFields` as JSON; `kind` and `written_form` repeat it for the unique key.
     CREATE TABLE items (
         id INTEGER PRIMARY KEY,
@@ -72,6 +72,15 @@ const MIGRATIONS: &[&str] = &["
         deck TEXT PRIMARY KEY,
         new_per_day INTEGER NOT NULL CHECK (new_per_day >= 0)
     );
+", "
+    -- The rest of the Card's FSRS state before each Review, so it can be undone. Null for Reviews recorded before this step.
+    ALTER TABLE reviews ADD COLUMN due_before INTEGER;
+    ALTER TABLE reviews ADD COLUMN stability_before REAL;
+    ALTER TABLE reviews ADD COLUMN difficulty_before REAL;
+    ALTER TABLE reviews ADD COLUMN elapsed_days_before INTEGER;
+    ALTER TABLE reviews ADD COLUMN reps_before INTEGER;
+    ALTER TABLE reviews ADD COLUMN lapses_before INTEGER;
+    ALTER TABLE reviews ADD COLUMN last_review_before INTEGER;
 "];
 
 /// The single SQLite connection. One user, so one mutex is enough.
@@ -289,14 +298,14 @@ impl Store {
         .collect()
     }
 
-    /// Schedules Card `id` with `rating` and records the Review, all or nothing. Returns the rescheduled Card with its direction and Item, or None if there is no such Card.
+    /// Schedules Card `id` with `rating` and records the Review with the Card's state before it, all or nothing. Returns the rescheduled Card with its direction, Item and the Review's id, or None if there is no such Card.
     pub fn review(
         &self,
         id: i64,
         fsrs: &FSRS,
         rating: Rating,
         now: DateTime<Utc>,
-    ) -> rusqlite::Result<Option<(FsrsCard, Direction, Item)>> {
+    ) -> rusqlite::Result<Option<(FsrsCard, Direction, Item, i64)>> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let Some((card, direction, item)) = tx
@@ -319,27 +328,13 @@ impl Store {
             return Ok(None);
         };
         let next = fsrs.next(card.clone(), now, rating).card;
-        tx.execute(
-            "UPDATE cards SET due = ?2, stability = ?3, difficulty = ?4, elapsed_days = ?5,
-                scheduled_days = ?6, reps = ?7, lapses = ?8, state = ?9, last_review = ?10
-             WHERE id = ?1",
-            params![
-                id,
-                next.due.timestamp(),
-                next.stability,
-                next.difficulty,
-                next.elapsed_days,
-                next.scheduled_days,
-                next.reps,
-                next.lapses,
-                next.state as i64,
-                next.last_review.timestamp()
-            ],
-        )?;
+        set_card(&tx, id, &next)?;
         tx.execute(
             "INSERT INTO reviews (card_id, reviewed_at, pass, state_before, state_after,
-                elapsed_days, scheduled_days_before, scheduled_days_after)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                elapsed_days, scheduled_days_before, scheduled_days_after, due_before,
+                stability_before, difficulty_before, elapsed_days_before, reps_before,
+                lapses_before, last_review_before)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 id,
                 now.timestamp(),
@@ -348,11 +343,81 @@ impl Store {
                 next.state as i64,
                 next.elapsed_days,
                 card.scheduled_days,
-                next.scheduled_days
+                next.scheduled_days,
+                card.due.timestamp(),
+                card.stability,
+                card.difficulty,
+                card.elapsed_days,
+                card.reps,
+                card.lapses,
+                card.last_review.timestamp()
             ],
         )?;
+        let review_id = tx.last_insert_rowid();
         tx.commit()?;
-        Ok(Some((next, direction, item)))
+        Ok(Some((next, direction, item, review_id)))
+    }
+
+    /// Puts Review `id`'s Card back as it was before it and deletes the Review, all or nothing. Refuses, with the reason, a Review that is unknown, recorded before undo existed, or not its Card's latest.
+    pub fn undo_review(&self, id: i64) -> rusqlite::Result<Result<UndoResult, String>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let Some((card_id, before, later)) = tx
+            .query_row(
+                "SELECT r.due_before, r.stability_before, r.difficulty_before,
+                        r.elapsed_days_before, r.scheduled_days_before, r.reps_before,
+                        r.lapses_before, r.state_before, r.last_review_before, r.card_id,
+                        EXISTS (SELECT 1 FROM reviews l WHERE l.card_id = r.card_id
+                                AND (l.reviewed_at, l.id) > (r.reviewed_at, r.id))
+                 FROM reviews r WHERE r.id = ?1",
+                [id],
+                |r| {
+                    let before = match r.get::<_, Option<i64>>(0)? {
+                        Some(_) => Some(fsrs_card(r)?),
+                        None => None,
+                    };
+                    Ok((r.get::<_, i64>(9)?, before, r.get::<_, bool>(10)?))
+                },
+            )
+            .optional()?
+        else {
+            return Ok(Err(format!("unknown review id {id}")));
+        };
+        let Some(before) = before else {
+            return Ok(Err(format!(
+                "review {id} was recorded before undo existed and can't be undone"
+            )));
+        };
+        if later {
+            return Ok(Err(format!(
+                "review {id} is not its card's latest review; only the latest can be undone"
+            )));
+        }
+        set_card(&tx, card_id, &before)?;
+        tx.execute("DELETE FROM reviews WHERE id = ?1", [id])?;
+        let item = tx.query_row(
+            "SELECT i.id, i.deck, i.fields, i.tags FROM items i JOIN cards c ON c.item_id = i.id
+             WHERE c.id = ?1",
+            [card_id],
+            |r| item(r, 0),
+        )?;
+        let review_id = tx
+            .query_row(
+                "SELECT id FROM reviews WHERE card_id = ?1 ORDER BY reviewed_at DESC, id DESC LIMIT 1",
+                [card_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        tx.commit()?;
+        let stage = Stage::of(before.state, before.scheduled_days);
+        Ok(Ok(UndoResult {
+            card_id,
+            item,
+            due: (stage != Stage::New)
+                .then(|| before.due.to_rfc3339_opts(SecondsFormat::Secs, true)),
+            stage,
+            review_id,
+        }))
     }
 
     /// Stats over Cards in `deck` and with `tag`, counting Reviews since `since`. Forecast day `i` ends at `day_ends[i]`.
@@ -541,6 +606,28 @@ fn item_cards(conn: &Connection, item: Item) -> rusqlite::Result<ItemCards> {
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(ItemCards { item, cards })
+}
+
+/// Writes rs-fsrs Card `card`'s state to Card `id`.
+fn set_card(conn: &Connection, id: i64, card: &FsrsCard) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE cards SET due = ?2, stability = ?3, difficulty = ?4, elapsed_days = ?5,
+            scheduled_days = ?6, reps = ?7, lapses = ?8, state = ?9, last_review = ?10
+         WHERE id = ?1",
+        params![
+            id,
+            card.due.timestamp(),
+            card.stability,
+            card.difficulty,
+            card.elapsed_days,
+            card.scheduled_days,
+            card.reps,
+            card.lapses,
+            card.state as i64,
+            card.last_review.timestamp()
+        ],
+    )?;
+    Ok(())
 }
 
 /// Reads columns `id, deck, fields, tags` of `items`, from column `at`.
