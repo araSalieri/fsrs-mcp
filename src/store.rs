@@ -155,17 +155,23 @@ impl Store {
             .optional()
     }
 
-    /// Cards to quiz now, optionally only in `deck`: New Cards in the order their Items were added.
-    pub fn due_cards(&self, deck: Option<&str>, limit: u32) -> rusqlite::Result<Vec<DueCard>> {
+    /// Cards to quiz now, optionally only in `deck` and with `tag`: New Cards in the order their Items were added.
+    pub fn due_cards(
+        &self,
+        deck: Option<&str>,
+        tag: Option<&str>,
+        limit: u32,
+    ) -> rusqlite::Result<Vec<DueCard>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT c.id, c.direction, i.id, i.deck, i.fields, i.tags
              FROM cards c JOIN items i ON i.id = c.item_id
              WHERE c.state = :new AND (:deck IS NULL OR i.deck = :deck)
+               AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))
              ORDER BY i.created_at, i.id, c.id
              LIMIT :limit",
         )?;
-        let args = named_params! { ":deck": deck, ":limit": limit, ":new": STATE_NEW };
+        let args = named_params! { ":deck": deck, ":tag": tag, ":limit": limit, ":new": STATE_NEW };
         stmt.query_map(args, |r| {
             let direction = Direction::parse(&r.get::<_, String>(1)?);
             let fields: ItemFields = from_json(&r.get::<_, String>(4)?);

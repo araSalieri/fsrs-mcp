@@ -68,7 +68,25 @@ impl Harness {
     ) -> Result<Vec<DueCard>, String> {
         let params = GetDueParams {
             deck: deck.map(Into::into),
+            tag: None,
             limit,
+        };
+        self.tools
+            .get_due(Parameters(params))
+            .await
+            .map(|Json(r)| r.cards)
+    }
+
+    /// Due Cards with this Tag, optionally only in `deck`.
+    pub async fn get_due_tagged(
+        &self,
+        deck: Option<&str>,
+        tag: &str,
+    ) -> Result<Vec<DueCard>, String> {
+        let params = GetDueParams {
+            deck: deck.map(Into::into),
+            tag: Some(tag.into()),
+            limit: None,
         };
         self.tools
             .get_due(Parameters(params))

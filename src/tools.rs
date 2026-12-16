@@ -301,6 +301,8 @@ pub struct AddItemsResult {
 pub struct GetDueParams {
     /// Only Cards in this deck.
     pub deck: Option<String>,
+    /// Only Cards whose Item has this tag.
+    pub tag: Option<String>,
     /// How many Cards to return, default 10, at most 100.
     pub limit: Option<u32>,
 }
@@ -383,7 +385,11 @@ impl Tools {
         let limit = p.limit.unwrap_or(10).min(100);
         let cards = self
             .store
-            .due_cards(p.deck.as_deref().map(str::trim), limit)
+            .due_cards(
+                p.deck.as_deref().map(str::trim),
+                p.tag.as_deref().map(str::trim),
+                limit,
+            )
             .map_err(|e| e.to_string())?;
         Ok(Json(DueCards { cards }))
     }

@@ -180,3 +180,42 @@ async fn an_item_with_the_same_deck_kind_and_written_form_is_refused_naming_the_
         5
     );
 }
+
+#[tokio::test]
+async fn get_due_filters_by_tag_as_well_as_deck() {
+    let h = Harness::new();
+    let tagged = |mut item: fsrs_mcp::tools::NewItem, tags: &[&str]| {
+        item.tags = common::strings(tags);
+        item
+    };
+    h.add_items(
+        "japanese",
+        vec![
+            tagged(word("ねこ", "", &["cat"]), &["jlpt-n5", "animals"]),
+            tagged(word("いぬ", "", &["dog"]), &["animals"]),
+            word("はい", "", &["yes"]),
+        ],
+    )
+    .await
+    .unwrap();
+    h.add_items(
+        "rust",
+        vec![tagged(basic("Box?", &["heap pointer"]), &["animals"])],
+    )
+    .await
+    .unwrap();
+
+    let n5 = h.get_due_tagged(None, " jlpt-n5 ").await.unwrap();
+    let animals = h.get_due_tagged(Some("japanese"), "animals").await.unwrap();
+
+    assert_eq!(cards(&n5), [("ねこ", Meaning), ("ねこ", Production)]);
+    assert_eq!(
+        cards(&animals),
+        [
+            ("ねこ", Meaning),
+            ("ねこ", Production),
+            ("いぬ", Meaning),
+            ("いぬ", Production)
+        ]
+    );
+}
