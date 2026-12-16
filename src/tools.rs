@@ -48,6 +48,15 @@ pub enum ItemFields {
         /// What it means in English, at least one, e.g. "to eat".
         meanings: Vec<String>,
     },
+    /// A set expression or sentence.
+    Phrase {
+        /// How it is written, e.g. "お疲れ様です".
+        written_form: String,
+        /// How it is read, in kana, e.g. "おつかれさまです". May be left out when the written form is all kana.
+        reading: Option<String>,
+        /// What it means in English, at least one, e.g. "thanks for your work".
+        meanings: Vec<String>,
+    },
 }
 
 impl ItemFields {
@@ -56,12 +65,15 @@ impl ItemFields {
         match self {
             Self::Kanji { .. } => "kanji",
             Self::Word { .. } => "word",
+            Self::Phrase { .. } => "phrase",
         }
     }
 
     pub fn written_form(&self) -> &str {
         match self {
-            Self::Kanji { written_form, .. } | Self::Word { written_form, .. } => written_form,
+            Self::Kanji { written_form, .. }
+            | Self::Word { written_form, .. }
+            | Self::Phrase { written_form, .. } => written_form,
         }
     }
 
@@ -77,15 +89,23 @@ impl ItemFields {
                 ]
             }
             Self::Word { .. } => vec![Direction::Meaning, Direction::Production],
+            Self::Phrase { .. } => vec![
+                Direction::Meaning,
+                Direction::Production,
+                Direction::Listening,
+            ],
         }
     }
 
     /// What passes a Card in `direction`.
     pub fn answers(&self, direction: Direction) -> Vec<String> {
         match (self, direction) {
-            (Self::Kanji { meanings, .. } | Self::Word { meanings, .. }, Direction::Meaning) => {
-                meanings.clone()
-            }
+            (
+                Self::Kanji { meanings, .. }
+                | Self::Word { meanings, .. }
+                | Self::Phrase { meanings, .. },
+                Direction::Meaning | Direction::Listening,
+            ) => meanings.clone(),
             (
                 Self::Kanji {
                     on_readings,
@@ -98,7 +118,7 @@ impl ItemFields {
                 .chain(kun_readings)
                 .map(|r| r.replace('.', ""))
                 .collect(),
-            (Self::Word { reading, .. }, Direction::Reading | Direction::Production) => {
+            (Self::Word { reading, .. } | Self::Phrase { reading, .. }, _) => {
                 reading.iter().cloned().collect()
             }
         }
@@ -128,6 +148,11 @@ impl ItemFields {
                 Ok(())
             }
             Self::Word {
+                written_form,
+                reading,
+                meanings,
+            }
+            | Self::Phrase {
                 written_form,
                 reading,
                 meanings,
@@ -162,6 +187,8 @@ pub enum Direction {
     Reading,
     /// Show a Meaning, ask for the Reading in kana.
     Production,
+    /// Play the Phrase's Reading with text-to-speech without showing its text, ask for a Meaning.
+    Listening,
 }
 
 impl Direction {
@@ -170,6 +197,7 @@ impl Direction {
             Self::Meaning => "meaning",
             Self::Reading => "reading",
             Self::Production => "production",
+            Self::Listening => "listening",
         }
     }
 
@@ -179,6 +207,7 @@ impl Direction {
             "meaning" => Self::Meaning,
             "reading" => Self::Reading,
             "production" => Self::Production,
+            "listening" => Self::Listening,
             _ => panic!("unknown direction {s:?} in the database"),
         }
     }

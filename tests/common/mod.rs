@@ -148,3 +148,15 @@ pub fn kanji(written_form: &str, on: &[&str], kun: &[&str], meanings: &[&str]) -
         tags: vec![],
     }
 }
+
+/// A Phrase Item with no Tags. An empty `reading` leaves it out.
+pub fn phrase(written_form: &str, reading: &str, meanings: &[&str]) -> NewItem {
+    NewItem {
+        fields: ItemFields::Phrase {
+            written_form: written_form.into(),
+            reading: (!reading.is_empty()).then(|| reading.into()),
+            meanings: strings(meanings),
+        },
+        tags: vec![],
+    }
+}
