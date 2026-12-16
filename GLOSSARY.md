@@ -65,12 +65,16 @@ _Avoid_: Related cards
 **New Item**:
 An Item none of whose Cards has been reviewed.
 
+**Suspended Item**:
+An Item taken out of study until it is resumed. Its Cards are never offered and keep their schedules and history. Suspending is always the learner's choice.
+_Avoid_: Paused, buried, hidden, archived
+
 **Daily New-Item Cap**:
 How many New Items a Deck may introduce per day. Each Deck has its own; a Deck without one uses the global default. A cap of 0 pauses New Items in that Deck. A cap can be set for a Deck before it has Items.
 _Avoid_: Limit, quota, new-card cap
 
 **Review**:
-One graded attempt at a Card, pass or fail.
+One graded attempt at a Card, pass or fail. A Card's latest Review can be undone, which puts the Card back as it was and removes the Review as if it never happened.
 _Avoid_: Answer, attempt, rep
 
 **Grading**:
