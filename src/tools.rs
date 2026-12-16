@@ -53,7 +53,15 @@ and the Card's SRS Stage after this review, e.g. to tell the learner it is now a
     quiz_rules!()
 );
 
-const GET_STATS: &str = "Show how the learner is doing: Reviews and Retention over the last `days` local days, per deck and in total.";
+const GET_STATS: &str = "Show how the learner is doing: Reviews and Retention over the last `days` local days (default 30), \
+Cards in each SRS Stage, Cards due on each of the next 7 local days, per deck, per kind, per direction and in total, \
+and the `struggling` Cards (3 or more Lapses) with their Items. \
+Call it when the learner asks about their progress, e.g. \"how am I doing?\". \
+Retention is the share of passed Reviews of Cards past learning. Compare it with the desired retention setting FSRS schedules for: \
+well below it means the Cards are too hard or the target too high, and a few Reviews say little. \
+A kind or direction well below the rest, such as listening or production, is a weak spot to point out. \
+Offer to drill the struggling Cards, or to rewrite their Items with `update_item` (e.g. a clearer meaning). \
+Filter by deck or tag to narrow every count.";
 
 /// An Item's kind and the fields that kind needs, tagged by `kind`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

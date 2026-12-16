@@ -145,7 +145,7 @@ fn card(item: &AddedItem, direction: Direction) -> i64 {
 }
 
 /// Each group as (name, reviews, retention).
-fn by<'a>(groups: &'a BTreeMap<String, Stats>) -> Vec<(&'a str, i64, Option<f64>)> {
+fn by(groups: &BTreeMap<String, Stats>) -> Vec<(&str, i64, Option<f64>)> {
     groups
         .iter()
         .map(|(name, s)| (name.as_str(), s.reviews, s.retention))
@@ -332,4 +332,21 @@ async fn the_deck_and_tag_filters_narrow_every_count_and_struggling_cards() {
     let s = h.get_stats(None, None, Some("n3")).await.unwrap();
     assert!(s.decks.is_empty() && s.kinds.is_empty() && s.struggling.is_empty());
     assert_eq!(s.total.reviews, 0);
+}
+
+#[test]
+fn get_stats_is_read_only_and_says_how_to_read_it() {
+    let tool = fsrs_mcp::tools::Tools::get_stats_tool_attr();
+    assert_eq!(tool.annotations.unwrap().read_only_hint, Some(true));
+    let d = tool.description.unwrap();
+    for phrase in [
+        "how am I doing",
+        "desired retention",
+        "struggling",
+        "drill",
+        "rewrite",
+        "listening",
+    ] {
+        assert!(d.contains(phrase), "lacks {phrase:?}");
+    }
 }
