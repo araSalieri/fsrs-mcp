@@ -44,7 +44,7 @@ If the learner gave a correct Meaning or basic answer that is not listed, add it
 const GET_DUE: &str = concat!(
     "Get the Cards to quiz now: reviewed Cards that are due and Learning Cards, oldest due first, then new Cards in the order their Items were added. \
 Once a Card of an Item is reviewed, its Sibling Cards wait until tomorrow. \
-A New Item starts with its meaning, basic or concept Card, and each Deck introduces only a few New Items per day under its Daily New-Item Cap (see `list_decks`, change it with `set_deck_new_per_day`); when no Cards come back, the learner is done for today. \
+A New Item starts with its meaning, concept or basic Card, and each Deck introduces only a few New Items per day under its Daily New-Item Cap (see `list_decks`, change it with `set_deck_new_per_day`); when no Cards come back, the learner is done for today. \
 Each Card has its id, direction, its Item (id, kind, Deck, Tags and fields), its accepted answers and its SRS Stage (new, beginner, adept, seasoned, expert, master). \
 Directions: \
 meaning shows the Written Form (or a Term's term) and asks for a Meaning; \
@@ -111,12 +111,12 @@ pub enum ItemFields {
         /// What it means in English, at least one, e.g. "thanks for your work".
         meanings: Vec<String>,
     },
-    /// Anything no other kind fits, such as a command or what a code snippet prints: a free prompt and its accepted answers.
-    Basic {
-        /// The question to show, e.g. "Capital of France?".
-        prompt: String,
-        /// What passes, at least one, e.g. "Paris".
-        answers: Vec<String>,
+    /// A word or name from a field of study, e.g. "idempotent".
+    Term {
+        /// The term, e.g. "idempotent".
+        term: String,
+        /// What it means, at least one, e.g. "calling it twice has the same effect as once".
+        meanings: Vec<String>,
     },
     /// A question to answer in your own words, with the Key Points an answer must cover.
     Concept {
@@ -125,12 +125,12 @@ pub enum ItemFields {
         /// What an answer must cover, at least one, e.g. "SYN from client".
         key_points: Vec<String>,
     },
-    /// A word or name from a field of study, e.g. "idempotent".
-    Term {
-        /// The term, e.g. "idempotent".
-        term: String,
-        /// What it means, at least one, e.g. "calling it twice has the same effect as once".
-        meanings: Vec<String>,
+    /// Anything no other kind fits, such as a command or what a code snippet prints: a free prompt and its accepted answers.
+    Basic {
+        /// The question to show, e.g. "Capital of France?".
+        prompt: String,
+        /// What passes, at least one, e.g. "Paris".
+        answers: Vec<String>,
     },
 }
 
@@ -141,13 +141,13 @@ impl ItemFields {
             Self::Kanji { .. } => "kanji",
             Self::Word { .. } => "word",
             Self::Phrase { .. } => "phrase",
-            Self::Basic { .. } => "basic",
-            Self::Concept { .. } => "concept",
             Self::Term { .. } => "term",
+            Self::Concept { .. } => "concept",
+            Self::Basic { .. } => "basic",
         }
     }
 
-    /// The Written Form, a Basic Item's prompt, a Concept's question or a Term's term.
+    /// The Written Form, a Term's term, a Concept's question or a Basic Item's prompt.
     pub fn written_form(&self) -> &str {
         match self {
             Self::Kanji { written_form, .. }
@@ -935,10 +935,10 @@ Change a Deck's cap with `set_deck_new_per_day`.",
     ) -> Result<Json<FoundItems>, String> {
         let kind = trimmed(&p.kind);
         if let Some(k) = kind
-            && !["kanji", "word", "phrase", "basic", "concept", "term"].contains(&k)
+            && !["kanji", "word", "phrase", "term", "concept", "basic"].contains(&k)
         {
             return Err(format!(
-                "unknown kind {k:?}: use \"kanji\", \"word\", \"phrase\", \"basic\", \"concept\" or \"term\""
+                "unknown kind {k:?}: use \"kanji\", \"word\", \"phrase\", \"term\", \"concept\" or \"basic\""
             ));
         }
         let items = self
