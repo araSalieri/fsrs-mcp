@@ -136,3 +136,43 @@ async fn a_decks_own_cap_overrides_the_default_for_that_deck_only() {
     let due = h.get_due(None, Some(100)).await.unwrap();
     assert_eq!(forms(&due), ["japanese 1", "rust 1", "rust 2", "rust 3"]);
 }
+
+#[tokio::test]
+async fn a_cap_must_be_0_to_1000_or_null_and_the_deck_named() {
+    let h = harness(Tz::UTC);
+
+    let e = h.set_deck_new_per_day("  ", Some(1)).await.unwrap_err();
+    assert_eq!(e, "deck must not be empty");
+    for n in [-1, 1001] {
+        let e = h
+            .set_deck_new_per_day("japanese", Some(n))
+            .await
+            .unwrap_err();
+        assert_eq!(e, "new_per_day must be between 0 and 1000, or null");
+    }
+    for n in [0, 1000] {
+        h.set_deck_new_per_day("japanese", Some(n)).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn null_clears_the_decks_own_cap() {
+    let h = harness(Tz::UTC);
+    add(&h, "japanese", 5).await;
+    h.set_deck_new_per_day("japanese", Some(1)).await.unwrap();
+
+    let r = h.set_deck_new_per_day("japanese", None).await.unwrap();
+
+    assert_eq!((r.new_per_day, r.own), (3, false));
+    assert_eq!(h.get_due(None, None).await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_cap_set_before_the_deck_has_items_applies_once_they_are_added() {
+    let h = harness(Tz::UTC);
+    h.set_deck_new_per_day("japanese", Some(1)).await.unwrap();
+
+    add(&h, "japanese", 3).await;
+
+    assert_eq!(forms(&h.get_due(None, None).await.unwrap()), ["japanese 1"]);
+}
