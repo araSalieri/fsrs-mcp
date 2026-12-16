@@ -9,8 +9,8 @@ use fsrs_mcp::{
     config::Config,
     store::Store,
     tools::{
-        AddItemsParams, AddedItem, Direction, DueCard, GetDueParams, ItemFields, NewItem,
-        ReviewParams, ReviewResult, Tools,
+        AddItemsParams, AddedItem, Direction, DueCard, GetDueParams, GetStatsParams, ItemFields,
+        NewItem, ReviewParams, ReviewResult, StatsResult, Tools,
     },
 };
 use rmcp::{Json, handler::server::wrapper::Parameters};
@@ -97,6 +97,23 @@ impl Harness {
     pub async fn review(&self, card_id: i64, pass: bool) -> Result<ReviewResult, String> {
         self.tools
             .review(Parameters(ReviewParams { card_id, pass }))
+            .await
+            .map(|Json(r)| r)
+    }
+
+    pub async fn get_stats(
+        &self,
+        days: Option<i64>,
+        deck: Option<&str>,
+        tag: Option<&str>,
+    ) -> Result<StatsResult, String> {
+        let params = GetStatsParams {
+            days,
+            deck: deck.map(Into::into),
+            tag: tag.map(Into::into),
+        };
+        self.tools
+            .get_stats(Parameters(params))
             .await
             .map(|Json(r)| r)
     }

@@ -4,10 +4,12 @@ use chrono::{DateTime, Utc};
 use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
-use crate::tools::{AddedItem, CardRef, Direction, DueCard, Item, NewItem, Stage};
+use crate::tools::{AddedItem, CardRef, Direction, DueCard, Item, NewItem, Stage, StatsResult};
 
 /// The `state` column value of a never reviewed Card.
 const STATE_NEW: i64 = State::New as i64;
+/// The `state` column value of a Card past learning.
+const STATE_REVIEW: i64 = State::Review as i64;
 
 /// Schema steps, applied in order. `user_version` holds how many have run. Timestamps are UTC unix seconds. FSRS columns default to rs-fsrs's `Card::default()`, and state 0 is `State::New`.
 const MIGRATIONS: &[&str] = &["
@@ -258,6 +260,44 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(Some((next, direction, item)))
+    }
+
+    /// Stats over Cards in `deck` and with `tag`, counting Reviews since `since`.
+    pub fn stats(
+        &self,
+        deck: Option<&str>,
+        tag: Option<&str>,
+        since: DateTime<Utc>,
+    ) -> rusqlite::Result<StatsResult> {
+        let conn = self.conn.lock().unwrap();
+        // One row per Card, summed below.
+        let mut stmt = conn.prepare(
+            "SELECT i.deck, COALESCE(r.reviews, 0), COALESCE(r.passed, 0),
+                    COALESCE(r.past_learning, 0)
+             FROM cards c JOIN items i ON i.id = c.item_id LEFT JOIN (
+                SELECT card_id, COUNT(*) AS reviews,
+                       SUM(state_before = :review AND pass) AS passed,
+                       SUM(state_before = :review) AS past_learning
+                FROM reviews WHERE reviewed_at >= :since GROUP BY card_id
+             ) r ON r.card_id = c.id
+             WHERE (:deck IS NULL OR i.deck = :deck)
+               AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))",
+        )?;
+        let args = named_params! {
+            ":deck": deck,
+            ":tag": tag,
+            ":since": since.timestamp(),
+            ":review": STATE_REVIEW,
+        };
+        let mut rows = stmt.query(args)?;
+        let mut s = StatsResult::default();
+        while let Some(r) = rows.next()? {
+            let counts = (r.get(1)?, r.get(2)?, r.get(3)?);
+            for stats in [&mut s.total, s.decks.entry(r.get(0)?).or_default()] {
+                stats.add_card(counts.0, counts.1, counts.2);
+            }
+        }
+        Ok(s)
     }
 }
 

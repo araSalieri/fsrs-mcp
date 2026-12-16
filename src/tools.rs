@@ -1,6 +1,6 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use chrono::{DateTime, Days, NaiveDate, SecondsFormat, TimeDelta, Utc};
 use rmcp::{
     Json, ServerHandler, handler::server::wrapper::Parameters, tool, tool_handler, tool_router,
 };
@@ -52,6 +52,8 @@ Returns when the Card is next due, the interval until then, its Item, the accept
 and the Card's SRS Stage after this review, e.g. to tell the learner it is now adept. ",
     quiz_rules!()
 );
+
+const GET_STATS: &str = "Show how the learner is doing: Reviews and Retention over the last `days` local days, per deck and in total.";
 
 /// An Item's kind and the fields that kind needs, tagged by `kind`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -407,6 +409,49 @@ pub struct ReviewResult {
     pub stage: Stage,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetStatsParams {
+    /// How many local days back to count, today included. Default 30, at least 1.
+    pub days: Option<i64>,
+    /// Only this deck.
+    pub deck: Option<String>,
+    /// Only Cards whose Item has this tag.
+    pub tag: Option<String>,
+}
+
+/// Stats for a group of Cards.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct Stats {
+    /// Every Review in the window, including Reviews of Learning Cards.
+    pub reviews: i64,
+    /// Passed Reviews divided by Reviews of Cards past learning, in the window. Null when there were none.
+    pub retention: Option<f64>,
+    #[serde(skip)]
+    passed: i64,
+    #[serde(skip)]
+    past_learning: i64,
+}
+
+impl Stats {
+    /// Counts one Card with these Reviews in the window.
+    pub(crate) fn add_card(&mut self, reviews: i64, passed: i64, past_learning: i64) {
+        self.reviews += reviews;
+        self.passed += passed;
+        self.past_learning += past_learning;
+        // From the summed counts, never an average of averages.
+        self.retention =
+            (self.past_learning > 0).then(|| self.passed as f64 / self.past_learning as f64);
+    }
+}
+
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct StatsResult {
+    /// Per deck with a Card matching the filters.
+    pub decks: BTreeMap<String, Stats>,
+    /// Over every Card matching the filters.
+    pub total: Stats,
+}
+
 /// The MCP tool handler. `clock` gives "now", so tests can control time.
 #[derive(Clone)]
 pub struct Tools {
@@ -502,6 +547,48 @@ impl Tools {
             item,
             stage: Stage::of(card.state, card.scheduled_days),
         }))
+    }
+
+    #[tool(description = GET_STATS, annotations(read_only_hint = true))]
+    pub async fn get_stats(
+        &self,
+        Parameters(p): Parameters<GetStatsParams>,
+    ) -> Result<Json<StatsResult>, String> {
+        let days = p.days.unwrap_or(30);
+        if days < 1 {
+            return Err(format!("days must be at least 1, got {days}"));
+        }
+        let today = self.today((self.clock)());
+        // More days than the calendar holds means all time.
+        let since = today
+            .checked_sub_days(Days::new(days as u64 - 1))
+            .and_then(|d| self.local_midnight(d))
+            .unwrap_or(DateTime::<Utc>::MIN_UTC);
+        let stats = self
+            .store
+            .stats(
+                p.deck.as_deref().map(str::trim),
+                p.tag.as_deref().map(str::trim),
+                since,
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(Json(stats))
+    }
+}
+
+impl Tools {
+    /// The local date in `TZ` at `now`.
+    fn today(&self, now: DateTime<Utc>) -> NaiveDate {
+        now.with_timezone(&self.config.tz).date_naive()
+    }
+
+    /// When local day `day` starts in `TZ`, as UTC.
+    fn local_midnight(&self, day: NaiveDate) -> Option<DateTime<Utc>> {
+        let tz = self.config.tz;
+        // A DST gap can skip midnight; the day then starts at the first whole hour that exists.
+        (0..24)
+            .find_map(|h| day.and_hms_opt(h, 0, 0)?.and_local_timezone(tz).earliest())
+            .map(|t| t.with_timezone(&Utc))
     }
 }
 
