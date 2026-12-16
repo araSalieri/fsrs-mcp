@@ -34,7 +34,7 @@ You grade: pass or fail, then call `review`. \
 For a meaning or listening Card, pass an answer that means the same: \"eat\" passes for \"to eat\", but a different Meaning fails. \
 A reading answer, or a recall answer for a Word or Phrase, must match the kana exactly, and romaji fails. \
 On a Term's recall Card the term passes ignoring case, and so does its common abbreviation or expansion (\"TCP\" for \"Transmission Control Protocol\"); a different term that also fits fails, and tell the learner it is close. \
-A concept answer passes only if it covers every Key Point, in any wording, and says nothing wrong; after grading, show any Key Point it missed and any wrong statement. Never add or change Key Points during a quiz. \
+A concept answer passes only if it covers every Key Point, in any wording, and says nothing wrong; after grading, show any Key Point it missed and any wrong statement. Never add or change Key Points during a quiz, only when the learner asks. \
 A basic answer passes if it means or does the same as an accepted answer: `git reset HEAD~1 --soft` passes for `git reset --soft HEAD~1`. \
 \"I don't know\" is a fail. \
 If the learner gave a correct Meaning or basic answer that is not listed, add it to the Item with `update_item` and pass; never pass a wrong answer."
@@ -960,7 +960,7 @@ Change a Deck's cap with `set_deck_new_per_day`.",
 A Reading left out on add follows a new all-kana Written Form. \
 If the change alters which Cards the Item needs (e.g. a kana-only Word gains kanji and so a reading Card), the new Card starts as new and a Card no longer needed is deleted with its history. \
 Validated like `add_items`; a change that would duplicate another Item in the Deck is refused. \
-`suspended: true` makes it a Suspended Item, whose Cards are never offered but keep their schedules; `false` resumes it, and Cards that fell due meanwhile come up at once. Suspend only when the learner asks. \
+`suspended: true` makes it a Suspended Item, whose Cards are never offered but keep their schedules; `false` resumes it, and Cards that fell due meanwhile come up at once. Suspend only when the learner asks. Change Key Points only when the learner asks. \
 Returns the Item with whether it is suspended and its Cards.",
         annotations(destructive_hint = false)
     )]
