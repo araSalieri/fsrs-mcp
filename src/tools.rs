@@ -8,7 +8,10 @@ use rs_fsrs::{FSRS, Rating, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{config::Config, store::Store};
+use crate::{
+    config::Config,
+    store::{Store, UndoRefusal},
+};
 
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
@@ -770,11 +773,17 @@ Returns the Card's id, its Item, when it is next due (null when new again), its 
         &self,
         Parameters(p): Parameters<UndoReviewParams>,
     ) -> Result<Json<UndoResult>, String> {
-        let undone = self
-            .store
-            .undo_review(p.review_id)
-            .map_err(|e| e.to_string())??;
-        Ok(Json(undone))
+        let id = p.review_id;
+        match self.store.undo_review(id).map_err(|e| e.to_string())? {
+            Ok(undone) => Ok(Json(undone)),
+            Err(UndoRefusal::UnknownId) => Err(format!("unknown review id {id}")),
+            Err(UndoRefusal::RecordedBeforeUndo) => Err(format!(
+                "review {id} was recorded before undo existed and can't be undone"
+            )),
+            Err(UndoRefusal::NotLatest) => Err(format!(
+                "review {id} is not its card's latest review; only the latest can be undone"
+            )),
+        }
     }
 
     #[tool(

@@ -85,6 +85,14 @@ pub const MIGRATIONS: &[&str] = &["
     ALTER TABLE reviews ADD COLUMN last_review_before INTEGER;
 "];
 
+/// Why `Store::undo_review` refused a Review.
+#[derive(Debug)]
+pub enum UndoRefusal {
+    UnknownId,
+    RecordedBeforeUndo,
+    NotLatest,
+}
+
 /// The single SQLite connection. One user, so one mutex is enough.
 pub struct Store {
     conn: Mutex<Connection>,
@@ -360,8 +368,8 @@ impl Store {
         Ok(Some((next, direction, item, review_id)))
     }
 
-    /// Puts Review `id`'s Card back as it was before it and deletes the Review, all or nothing. Refuses, with the reason, a Review that is unknown, recorded before undo existed, or not its Card's latest.
-    pub fn undo_review(&self, id: i64) -> rusqlite::Result<Result<UndoResult, String>> {
+    /// Puts Review `id`'s Card back as it was before it and deletes the Review, all or nothing. Refuses a Review that is unknown, recorded before undo existed, or not its Card's latest.
+    pub fn undo_review(&self, id: i64) -> rusqlite::Result<Result<UndoResult, UndoRefusal>> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let Some((card_id, before, later)) = tx
@@ -383,17 +391,13 @@ impl Store {
             )
             .optional()?
         else {
-            return Ok(Err(format!("unknown review id {id}")));
+            return Ok(Err(UndoRefusal::UnknownId));
         };
         let Some(before) = before else {
-            return Ok(Err(format!(
-                "review {id} was recorded before undo existed and can't be undone"
-            )));
+            return Ok(Err(UndoRefusal::RecordedBeforeUndo));
         };
         if later {
-            return Ok(Err(format!(
-                "review {id} is not its card's latest review; only the latest can be undone"
-            )));
+            return Ok(Err(UndoRefusal::NotLatest));
         }
         set_card(&tx, card_id, &before)?;
         tx.execute("DELETE FROM reviews WHERE id = ?1", [id])?;
