@@ -665,22 +665,10 @@ impl Tools {
             .find_map(|h| day.and_hms_opt(h, 0, 0)?.and_local_timezone(tz).earliest())
             .map(|t| t.with_timezone(&Utc))
     }
-}
 
-impl Tools {
     /// The latest local midnight in `TZ` at or before `now`, as UTC.
     fn day_start(&self, now: DateTime<Utc>) -> DateTime<Utc> {
-        let tz = self.config.tz;
-        let today = now.with_timezone(&tz).date_naive();
-        // A DST gap can skip midnight; the day then starts at the first whole hour that exists.
-        (0..24)
-            .find_map(|h| {
-                today
-                    .and_hms_opt(h, 0, 0)?
-                    .and_local_timezone(tz)
-                    .earliest()
-            })
-            .map_or(now, |t| t.with_timezone(&Utc))
+        self.local_midnight(self.today(now)).unwrap_or(now)
     }
 }
 
