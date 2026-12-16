@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
-use crate::tools::{AddedItem, CardRef, Direction, DueCard, Item, NewItem};
+use crate::tools::{AddedItem, CardRef, Direction, DueCard, Item, NewItem, Stage};
 
 /// The `state` column value of a never reviewed Card.
 const STATE_NEW: i64 = State::New as i64;
@@ -146,7 +146,7 @@ impl Store {
     ) -> rusqlite::Result<Vec<DueCard>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT c.id, c.direction, i.id, i.deck, i.fields, i.tags
+            "SELECT c.id, c.direction, i.id, i.deck, i.fields, i.tags, c.state, c.scheduled_days
              FROM cards c JOIN items i ON i.id = c.item_id
              WHERE (c.state = :new OR c.due <= :now) AND (:deck IS NULL OR i.deck = :deck)
              ORDER BY c.state = :new, CASE WHEN c.state = :new THEN i.created_at ELSE c.due END,
@@ -167,6 +167,7 @@ impl Store {
                 direction,
                 answers: item.fields.answers(direction),
                 item,
+                stage: Stage::of(state(r.get(6)?), r.get(7)?),
             })
         })?
         .collect()

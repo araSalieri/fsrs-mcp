@@ -2,7 +2,11 @@ mod common;
 
 use chrono::Duration;
 use common::{Harness, cards, config, due, word};
-use fsrs_mcp::{config::Config, store::Store, tools::Direction::Meaning};
+use fsrs_mcp::{
+    config::Config,
+    store::Store,
+    tools::{Direction::Meaning, Stage::*},
+};
 
 /// Adds 犬 and returns its meaning Card's id.
 async fn dog(h: &Harness) -> i64 {
@@ -132,4 +136,43 @@ async fn reviewing_an_unknown_card_is_an_error() {
     let err = h.review(999, true).await.unwrap_err();
 
     assert_eq!(err, "unknown card id 999");
+}
+
+#[tokio::test]
+async fn review_returns_the_srs_stage_which_climbs_on_passes_and_drops_on_a_fail() {
+    let h = Harness::new();
+    let id = dog(&h).await;
+
+    let mut stages = vec![];
+    for _ in 0..8 {
+        let r = h.review(id, true).await.unwrap();
+        h.advance_to(&r);
+        stages.push(r.stage);
+    }
+    let failed = h.review(id, false).await.unwrap();
+
+    assert!(stages.is_sorted(), "{stages:?}");
+    assert_eq!(stages[..3], [Beginner, Adept, Seasoned]);
+    assert!(stages.contains(&Expert), "{stages:?}");
+    assert_eq!(stages.last(), Some(&Master), "{stages:?}");
+    assert_eq!(failed.stage, Beginner);
+}
+
+#[tokio::test]
+async fn due_cards_carry_their_srs_stage() {
+    let h = Harness::new();
+    let id = dog(&h).await;
+    let r = h.review(id, true).await.unwrap();
+    h.advance_to(&r);
+    let r = h.review(id, true).await.unwrap();
+    h.advance_to(&r);
+
+    let due = h.get_due(None, None).await.unwrap();
+
+    let stages: Vec<_> = due
+        .iter()
+        .map(|c| serde_json::to_value(c.stage).unwrap())
+        .collect();
+    assert_eq!(due[0].id, id);
+    assert_eq!(stages, ["adept", "new", "new"]);
 }

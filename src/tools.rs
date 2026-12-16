@@ -4,7 +4,7 @@ use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use rmcp::{
     Json, ServerHandler, handler::server::wrapper::Parameters, tool, tool_handler, tool_router,
 };
-use rs_fsrs::{FSRS, Rating};
+use rs_fsrs::{FSRS, Rating, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -204,6 +204,39 @@ pub struct DueCard {
     pub item: Item,
     /// For grading only. Never show these before the learner answers.
     pub answers: Vec<String>,
+    pub stage: Stage,
+}
+
+/// How far along a Card is, read from its current interval. A label only: FSRS decides when the Card comes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    /// Never reviewed.
+    New,
+    /// Learning or relearning, or an interval under 2 days.
+    Beginner,
+    /// 2 to 13 days.
+    Adept,
+    /// 14 to 119 days.
+    Seasoned,
+    /// 120 to 179 days.
+    Expert,
+    /// 180 days or more.
+    Master,
+}
+
+impl Stage {
+    /// The Stage of a Card in FSRS `state` with an interval of `scheduled_days`.
+    pub fn of(state: State, scheduled_days: i64) -> Self {
+        match (state, scheduled_days) {
+            (State::New, _) => Self::New,
+            (State::Learning | State::Relearning, _) | (_, ..2) => Self::Beginner,
+            (_, 2..14) => Self::Adept,
+            (_, 14..120) => Self::Seasoned,
+            (_, 120..180) => Self::Expert,
+            _ => Self::Master,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -228,6 +261,8 @@ pub struct ReviewResult {
     pub item: Item,
     /// Show these to the learner now.
     pub answers: Vec<String>,
+    /// The Card's SRS Stage after this Review.
+    pub stage: Stage,
 }
 
 /// The MCP tool handler. `clock` gives "now", so tests can control time.
@@ -298,6 +333,7 @@ impl Tools {
             interval: interval_text(card.due - now),
             answers: item.fields.answers(direction),
             item,
+            stage: Stage::of(card.state, card.scheduled_days),
         }))
     }
 }
