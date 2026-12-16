@@ -275,35 +275,23 @@ impl ItemFields {
                 }
                 Ok(())
             }
-            Self::Basic { prompt, answers } => {
-                trim(prompt);
-                if prompt.is_empty() {
-                    return Err("prompt must not be empty");
-                }
-                clean_all(
-                    answers,
-                    "needs at least one answer, and no answer may be empty",
-                )
-            }
+            Self::Basic { prompt, answers } => clean_pair(
+                prompt,
+                "prompt must not be empty",
+                answers,
+                "needs at least one answer, and no answer may be empty",
+            ),
             Self::Concept {
                 question,
                 key_points,
-            } => {
-                trim(question);
-                if question.is_empty() {
-                    return Err("question must not be empty");
-                }
-                clean_all(
-                    key_points,
-                    "needs at least one key point, and no key point may be empty",
-                )
-            }
+            } => clean_pair(
+                question,
+                "question must not be empty",
+                key_points,
+                "needs at least one key point, and no key point may be empty",
+            ),
             Self::Term { term, meanings } => {
-                trim(term);
-                if term.is_empty() {
-                    return Err("term must not be empty");
-                }
-                clean_all(meanings, MEANINGS)
+                clean_pair(term, "term must not be empty", meanings, MEANINGS)
             }
         }
     }
@@ -1104,6 +1092,20 @@ fn clean_all(list: &mut [String], err: &'static str) -> Result<(), &'static str>
         return Err(err);
     }
     Ok(())
+}
+
+/// Trims `text` and every entry of `list`, rejecting an empty `text` with `empty` and a bad `list` with `err`.
+fn clean_pair(
+    text: &mut String,
+    empty: &'static str,
+    list: &mut [String],
+    err: &'static str,
+) -> Result<(), &'static str> {
+    trim(text);
+    if text.is_empty() {
+        return Err(empty);
+    }
+    clean_all(list, err)
 }
 
 /// Trims every Tag and rejects an empty one.
