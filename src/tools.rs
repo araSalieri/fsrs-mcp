@@ -935,11 +935,9 @@ Change a Deck's cap with `set_deck_new_per_day`.",
     ) -> Result<Json<FoundItems>, String> {
         let kind = trimmed(&p.kind);
         if let Some(k) = kind
-            && !["kanji", "word", "phrase", "term", "concept", "basic"].contains(&k)
+            && !KINDS.contains(&k)
         {
-            return Err(format!(
-                "unknown kind {k:?}: use \"kanji\", \"word\", \"phrase\", \"term\", \"concept\" or \"basic\""
-            ));
+            return Err(format!("unknown kind {k:?}: use one of {KINDS:?}"));
         }
         let items = self
             .store
@@ -1094,6 +1092,8 @@ fn trim(s: &mut String) {
     *s = s.trim().to_string();
 }
 
+/// Every `kind` tag, as `ItemFields::kind` gives it.
+const KINDS: [&str; 6] = ["kanji", "word", "phrase", "term", "concept", "basic"];
 const KANA: &str = "readings must be kana only, never romaji";
 const MEANINGS: &str = "needs at least one meaning, and no meaning may be empty";
 
