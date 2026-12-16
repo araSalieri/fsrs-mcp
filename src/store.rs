@@ -137,10 +137,29 @@ impl Store {
         Ok(added)
     }
 
-    /// Cards to quiz now, optionally only in `deck`: reviewed Cards due at or before `now`, oldest due first, then New Cards in the order their Items were added.
+    /// The id of the Item in `deck` with this kind and Written Form, if any.
+    pub fn item_id(
+        &self,
+        deck: &str,
+        kind: &str,
+        written_form: &str,
+    ) -> rusqlite::Result<Option<i64>> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM items WHERE deck = ?1 AND kind = ?2 AND written_form = ?3",
+                params![deck, kind, written_form],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    /// Cards to quiz now, optionally only in `deck` and with `tag`: reviewed Cards due at or before `now`, oldest due first, then New Cards in the order their Items were added.
     pub fn due_cards(
         &self,
         deck: Option<&str>,
+        tag: Option<&str>,
         limit: u32,
         now: DateTime<Utc>,
     ) -> rusqlite::Result<Vec<DueCard>> {
@@ -149,12 +168,14 @@ impl Store {
             "SELECT c.id, c.direction, i.id, i.deck, i.fields, i.tags, c.state, c.scheduled_days
              FROM cards c JOIN items i ON i.id = c.item_id
              WHERE (c.state = :new OR c.due <= :now) AND (:deck IS NULL OR i.deck = :deck)
+               AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))
              ORDER BY c.state = :new, CASE WHEN c.state = :new THEN i.created_at ELSE c.due END,
                       i.id, c.id
              LIMIT :limit",
         )?;
         let args = named_params! {
             ":deck": deck,
+            ":tag": tag,
             ":limit": limit,
             ":now": now.timestamp(),
             ":new": STATE_NEW,

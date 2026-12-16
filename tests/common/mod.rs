@@ -69,6 +69,7 @@ impl Harness {
     ) -> Result<Vec<DueCard>, String> {
         let params = GetDueParams {
             deck: deck.map(Into::into),
+            tag: None,
             limit,
         };
         self.tools
@@ -77,6 +78,22 @@ impl Harness {
             .map(|Json(r)| r.cards)
     }
 
+    /// Due Cards with this Tag, optionally only in `deck`.
+    pub async fn get_due_tagged(
+        &self,
+        deck: Option<&str>,
+        tag: &str,
+    ) -> Result<Vec<DueCard>, String> {
+        let params = GetDueParams {
+            deck: deck.map(Into::into),
+            tag: Some(tag.into()),
+            limit: None,
+        };
+        self.tools
+            .get_due(Parameters(params))
+            .await
+            .map(|Json(r)| r.cards)
+    }
     pub async fn review(&self, card_id: i64, pass: bool) -> Result<ReviewResult, String> {
         self.tools
             .review(Parameters(ReviewParams { card_id, pass }))
@@ -152,4 +169,40 @@ pub fn cards(due: &[DueCard]) -> Vec<(&str, Direction)> {
     due.iter()
         .map(|c| (c.item.fields.written_form(), c.direction))
         .collect()
+}
+
+/// A Kanji Item with no Tags.
+pub fn kanji(written_form: &str, on: &[&str], kun: &[&str], meanings: &[&str]) -> NewItem {
+    NewItem {
+        fields: ItemFields::Kanji {
+            written_form: written_form.into(),
+            meanings: strings(meanings),
+            on_readings: strings(on),
+            kun_readings: strings(kun),
+        },
+        tags: vec![],
+    }
+}
+
+/// A Phrase Item with no Tags. An empty `reading` leaves it out.
+pub fn phrase(written_form: &str, reading: &str, meanings: &[&str]) -> NewItem {
+    NewItem {
+        fields: ItemFields::Phrase {
+            written_form: written_form.into(),
+            reading: (!reading.is_empty()).then(|| reading.into()),
+            meanings: strings(meanings),
+        },
+        tags: vec![],
+    }
+}
+
+/// A Basic Item with no Tags.
+pub fn basic(prompt: &str, answers: &[&str]) -> NewItem {
+    NewItem {
+        fields: ItemFields::Basic {
+            prompt: prompt.into(),
+            answers: strings(answers),
+        },
+        tags: vec![],
+    }
 }
