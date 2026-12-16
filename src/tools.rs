@@ -324,9 +324,15 @@ impl Tools {
         Parameters(p): Parameters<GetDueParams>,
     ) -> Result<Json<DueCards>, String> {
         let limit = p.limit.unwrap_or(10).min(100);
+        let now = (self.clock)();
         let cards = self
             .store
-            .due_cards(p.deck.as_deref().map(str::trim), limit, (self.clock)())
+            .due_cards(
+                p.deck.as_deref().map(str::trim),
+                limit,
+                now,
+                self.day_start(now),
+            )
             .map_err(|e| e.to_string())?;
         Ok(Json(DueCards { cards }))
     }
@@ -354,6 +360,23 @@ impl Tools {
             item,
             stage: Stage::of(card.state, card.scheduled_days),
         }))
+    }
+}
+
+impl Tools {
+    /// The latest local midnight in `TZ` at or before `now`, as UTC.
+    fn day_start(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        let tz = self.config.tz;
+        let today = now.with_timezone(&tz).date_naive();
+        // A DST gap can skip midnight; the day then starts at the first whole hour that exists.
+        (0..24)
+            .find_map(|h| {
+                today
+                    .and_hms_opt(h, 0, 0)?
+                    .and_local_timezone(tz)
+                    .earliest()
+            })
+            .map_or(now, |t| t.with_timezone(&Utc))
     }
 }
 
