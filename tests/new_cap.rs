@@ -176,3 +176,32 @@ async fn a_cap_set_before_the_deck_has_items_applies_once_they_are_added() {
 
     assert_eq!(forms(&h.get_due(None, None).await.unwrap()), ["japanese 1"]);
 }
+
+#[tokio::test]
+async fn a_cap_of_0_pauses_new_items_while_due_reviews_still_come() {
+    let h = harness(Tz::UTC);
+    let items = add(&h, "japanese", 3).await;
+    h.review(items[0].cards[0].id, false).await.unwrap();
+
+    h.set_deck_new_per_day("japanese", Some(0)).await.unwrap();
+    h.advance(Duration::minutes(10));
+
+    assert_eq!(forms(&h.get_due(None, None).await.unwrap()), ["japanese 1"]);
+}
+
+#[tokio::test]
+async fn a_cap_changed_mid_day_applies_to_the_rest_of_today() {
+    let h = harness(Tz::UTC);
+    let items = add(&h, "japanese", 10).await;
+    for item in &items[..3] {
+        h.review(item.cards[0].id, true).await.unwrap();
+    }
+    assert!(h.get_due(None, None).await.unwrap().is_empty());
+
+    h.set_deck_new_per_day("japanese", Some(5)).await.unwrap();
+    let due = h.get_due(None, None).await.unwrap();
+    assert_eq!(forms(&due), ["japanese 4", "japanese 5"]);
+
+    h.set_deck_new_per_day("japanese", Some(2)).await.unwrap();
+    assert!(h.get_due(None, None).await.unwrap().is_empty());
+}
