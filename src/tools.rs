@@ -17,8 +17,8 @@ pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
 const ADD_ITEMS: &str = "Add Items to learn to a Deck (the Deck is created if new). The server makes one Card per direction of each Item. Every Reading is kana only, never romaji. Kinds, set by `kind`: \
 \"kanji\": one kanji as `written_form` (e.g. \"食\"), its English `meanings`, its `on_readings` (e.g. \"ショク\") and `kun_readings` with a dot before the okurigana (e.g. \"た.べる\"); gets meaning and reading Cards. \
-\"word\": its `written_form` (e.g. \"食べる\"), its `reading` (e.g. \"たべる\", may be left out when the Written Form is all kana) and its `meanings`; gets meaning, reading and production Cards, without the reading Card when written only in kana. \
-\"phrase\": a set expression or sentence, with `written_form` (e.g. \"お疲れ様です\"), `reading` and `meanings` as for a Word; gets meaning, production and listening Cards. \
+\"word\": its `written_form` (e.g. \"食べる\"), its `reading` (e.g. \"たべる\", may be left out when the Written Form is all kana) and its `meanings`; gets meaning, reading and recall Cards, without the reading Card when written only in kana. \
+\"phrase\": a set expression or sentence, with `written_form` (e.g. \"お疲れ様です\"), `reading` and `meanings` as for a Word; gets meaning, recall and listening Cards. \
 \"basic\": anything not Japanese, a `prompt` and its accepted `answers`; gets one Card. \
 An Item with the same Deck, kind and Written Form (or prompt) as an existing one is refused. \
 If any Item is invalid nothing is added and the error names the Item. Returns each Item with its id and Cards.";
@@ -29,7 +29,7 @@ macro_rules! quiz_rules {
         "Quiz rules: ask one Card at a time and never show the answers before the learner answers. \
 You grade: pass or fail, then call `review`. \
 For a meaning or listening Card, pass an answer that means the same: \"eat\" passes for \"to eat\", but a different Meaning fails. \
-A reading or production answer must match the kana exactly, and romaji fails. \
+A reading or recall answer must match the kana exactly, and romaji fails. \
 \"I don't know\" is a fail. \
 If the learner gave a correct Meaning that is not listed, add it to the Item with `update_item` and pass; never pass a wrong answer."
     };
@@ -43,7 +43,7 @@ Each Card has its id, direction, its Item (id, kind, Deck, Tags and fields), its
 Directions: \
 meaning shows the Written Form and asks for a Meaning; \
 reading shows the Written Form and asks for the Reading in kana (for a Kanji, any on or kun Reading passes); \
-production shows a Meaning and asks for the Reading in kana; \
+recall shows a Meaning and asks for the Reading in kana; \
 listening is for a Phrase: play its Reading with text-to-speech, do not show its text, and ask what it means; show the text only after the answer; \
 basic shows the prompt and asks for an answer. \
 The answers are for grading only. \
@@ -64,7 +64,7 @@ and the Struggling Cards (3 or more Lapses) in `struggling`, with their Items. \
 Call it when the learner asks about their progress, e.g. \"how am I doing?\". \
 Retention is the share of passed Reviews of Cards past learning. Compare it with the desired retention setting FSRS schedules for: \
 well below it means the Cards are too hard or the target too high, and a few Reviews say little. \
-A kind or direction well below the rest, such as listening or production, is a weak spot to point out. \
+A kind or direction well below the rest, such as listening or recall, is a weak spot to point out. \
 Offer to drill the Struggling Cards, or to rewrite their Items with `update_item` (e.g. a clearer Meaning). \
 Filter by Deck or Tag to narrow every count. \
 SRS Stages, the forecast and Struggling Cards leave out Suspended Items, while Reviews and Retention still count their past Reviews.";
@@ -142,18 +142,12 @@ impl ItemFields {
         match self {
             Self::Kanji { .. } => vec![Direction::Meaning, Direction::Reading],
             Self::Word { written_form, .. } if written_form.chars().any(is_kanji) => {
-                vec![
-                    Direction::Meaning,
-                    Direction::Reading,
-                    Direction::Production,
-                ]
+                vec![Direction::Meaning, Direction::Reading, Direction::Recall]
             }
-            Self::Word { .. } => vec![Direction::Meaning, Direction::Production],
-            Self::Phrase { .. } => vec![
-                Direction::Meaning,
-                Direction::Production,
-                Direction::Listening,
-            ],
+            Self::Word { .. } => vec![Direction::Meaning, Direction::Recall],
+            Self::Phrase { .. } => {
+                vec![Direction::Meaning, Direction::Recall, Direction::Listening]
+            }
             Self::Basic { .. } => vec![Direction::Basic],
         }
     }
@@ -269,7 +263,7 @@ pub enum Direction {
     /// Show the Written Form, ask for the Reading in kana.
     Reading,
     /// Show a Meaning, ask for the Reading in kana.
-    Production,
+    Recall,
     /// Play the Phrase's Reading with text-to-speech without showing its text, ask for a Meaning.
     Listening,
     /// Show a Basic Item's prompt, ask for an answer.
@@ -281,7 +275,7 @@ impl Direction {
         match self {
             Self::Meaning => "meaning",
             Self::Reading => "reading",
-            Self::Production => "production",
+            Self::Recall => "recall",
             Self::Listening => "listening",
             Self::Basic => "basic",
         }
@@ -292,7 +286,7 @@ impl Direction {
         [
             Self::Meaning,
             Self::Reading,
-            Self::Production,
+            Self::Recall,
             Self::Listening,
             Self::Basic,
         ]

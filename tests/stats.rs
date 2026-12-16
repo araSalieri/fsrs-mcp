@@ -166,10 +166,10 @@ async fn reviews_and_retention_are_broken_down_by_kind_and_direction() {
         basic("Capital of France?", &["Paris"]),
     ];
     let added = h.add_items("japanese", items).await.unwrap();
-    let production = card(&added[0], Direction::Production);
+    let recall = card(&added[0], Direction::Recall);
     let listening = card(&added[1], Direction::Listening);
-    graduate(&h, production).await;
-    h.review(production, true).await.unwrap();
+    graduate(&h, recall).await;
+    h.review(recall, true).await.unwrap();
     graduate(&h, listening).await;
     h.review(listening, false).await.unwrap();
 
@@ -190,8 +190,8 @@ async fn reviews_and_retention_are_broken_down_by_kind_and_direction() {
             ("basic", 0, None),
             ("listening", 3, Some(0.0)),
             ("meaning", 0, None),
-            ("production", 3, Some(1.0)),
-            ("reading", 0, None)
+            ("reading", 0, None),
+            ("recall", 3, Some(1.0))
         ]
     );
 }
@@ -207,7 +207,7 @@ async fn pass(h: &Harness, id: i64, n: usize) {
 #[tokio::test]
 async fn stages_count_cards_by_srs_stage_with_all_six_present() {
     let h = Harness::new();
-    // Kana-only Words: a meaning and a production Card each.
+    // Kana-only Words: a meaning and a recall Card each.
     let ids = add(&h, "kanji", 3).await;
     pass(&h, ids[2], 3).await; // Beginner, Adept, then Seasoned
     pass(&h, ids[1], 2).await; // Beginner, then Adept
@@ -234,7 +234,7 @@ async fn stages_count_cards_by_srs_stage_with_all_six_present() {
 #[tokio::test]
 async fn forecast_counts_due_cards_per_local_day_with_overdue_today_and_new_left_out() {
     let h = jakarta();
-    let ids = add(&h, "kanji", 2).await; // their production Cards stay New
+    let ids = add(&h, "kanji", 2).await; // their recall Cards stay New
     // 16:20 UTC on Jan 1 is 23:20 on Jan 1 in Jakarta.
     h.advance(Duration::minutes(4 * 60 + 20));
     graduate(&h, ids[0]).await; // due in 4 days, at 23:30 on Jan 5 in Jakarta
@@ -325,7 +325,7 @@ async fn the_deck_and_tag_filters_narrow_every_count_and_struggling_cards() {
     assert_eq!((s.total.reviews, s.total.stages.new), (8, 1));
     assert_eq!(
         by(&s.directions),
-        [("meaning", 8, Some(0.0)), ("production", 0, None)]
+        [("meaning", 8, Some(0.0)), ("recall", 0, None)]
     );
     assert_eq!(struggling(&s), [("たべる", Direction::Meaning, 3)]);
 

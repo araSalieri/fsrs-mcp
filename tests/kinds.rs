@@ -30,7 +30,7 @@ async fn a_kanji_gets_meaning_and_reading_cards_where_any_reading_passes() {
 }
 
 #[tokio::test]
-async fn a_phrase_gets_meaning_production_and_listening_cards() {
+async fn a_phrase_gets_meaning_recall_and_listening_cards() {
     let h = Harness::new();
 
     let added = h
@@ -56,9 +56,9 @@ async fn a_phrase_gets_meaning_production_and_listening_cards() {
         [
             ("お疲れ様です", Meaning),
             ("いただきます", Meaning),
-            ("お疲れ様です", Production),
+            ("お疲れ様です", Recall),
             ("お疲れ様です", Listening),
-            ("いただきます", Production),
+            ("いただきます", Recall),
             ("いただきます", Listening),
         ]
     );

@@ -107,7 +107,7 @@ async fn found_items_carry_each_cards_stage_and_next_due() {
         [
             (ids[0], Meaning, Stage::Beginner, Some(r.due)),
             (ids[1], Reading, Stage::New, None),
-            (ids[2], Production, Stage::New, None),
+            (ids[2], Recall, Stage::New, None),
         ]
     );
 }
@@ -233,7 +233,7 @@ async fn an_update_changes_only_the_given_fields_and_keeps_every_cards_schedule(
         [
             (Meaning, Stage::Adept),
             (Reading, Stage::New),
-            (Production, Stage::New)
+            (Recall, Stage::New)
         ]
     );
 
@@ -281,7 +281,7 @@ async fn a_kana_only_word_that_gains_kanji_gets_a_new_reading_card() {
         [
             (Meaning, Stage::Beginner),
             (Reading, Stage::New),
-            (Production, Stage::New)
+            (Recall, Stage::New)
         ]
     );
     let reading = updated
@@ -347,7 +347,7 @@ async fn a_word_that_loses_its_kanji_loses_its_reading_card_and_its_reviews() {
 
     assert_eq!(
         stages(&updated),
-        [(Meaning, Stage::New), (Production, Stage::New)]
+        [(Meaning, Stage::New), (Recall, Stage::New)]
     );
     let err = h.review(reading, true).await.unwrap_err();
     assert!(err.contains(&reading.to_string()), "{err}");
