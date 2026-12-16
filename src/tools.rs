@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use rmcp::{
     Json, ServerHandler, handler::server::wrapper::Parameters, tool, tool_handler, tool_router,
 };
+use rs_fsrs::{FSRS, Rating};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,9 @@ Each Card has its id, direction, its Item (id, kind, deck, tags and fields) and 
 Directions: meaning shows the written form and asks for a meaning; reading shows the written form and asks for the reading in kana; production shows a meaning and asks for the reading in kana. \
 The answers are for grading only, never show them before the learner answers. \
 Filter by deck for a focused session. `limit` defaults to 10, at most 100.";
+
+const REVIEW: &str = "Record the learner's answer to a Card as pass or fail, and schedule its next review. \
+Returns when the Card is next due, the interval until then, its Item and the accepted answers to show the learner.";
 
 /// An Item's kind and the fields that kind needs, tagged by `kind`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -207,12 +211,30 @@ pub struct DueCards {
     pub cards: Vec<DueCard>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReviewParams {
+    /// The Card's id from `get_due`.
+    pub card_id: i64,
+    /// True if the learner's answer is correct under the quiz rules.
+    pub pass: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReviewResult {
+    /// When the Card is next due, UTC, RFC 3339.
+    pub due: String,
+    /// Time until the Card is due, e.g. "10 minutes" or "4 days".
+    pub interval: String,
+    pub item: Item,
+    /// Show these to the learner now.
+    pub answers: Vec<String>,
+}
+
 /// The MCP tool handler. `clock` gives "now", so tests can control time.
 #[derive(Clone)]
 pub struct Tools {
     store: Arc<Store>,
     clock: Clock,
-    #[allow(dead_code)] // Read by the review and cap tools.
     config: Arc<Config>,
 }
 
@@ -250,10 +272,46 @@ impl Tools {
         let limit = p.limit.unwrap_or(10).min(100);
         let cards = self
             .store
-            .due_cards(p.deck.as_deref().map(str::trim), limit)
+            .due_cards(p.deck.as_deref().map(str::trim), limit, (self.clock)())
             .map_err(|e| e.to_string())?;
         Ok(Json(DueCards { cards }))
     }
+
+    #[tool(description = REVIEW, annotations(destructive_hint = false))]
+    pub async fn review(
+        &self,
+        Parameters(p): Parameters<ReviewParams>,
+    ) -> Result<Json<ReviewResult>, String> {
+        let fsrs = FSRS::new(rs_fsrs::Parameters {
+            request_retention: self.config.desired_retention,
+            ..Default::default()
+        });
+        let rating = if p.pass { Rating::Good } else { Rating::Again };
+        let now = (self.clock)();
+        let (card, direction, item) = self
+            .store
+            .review(p.card_id, &fsrs, rating, now)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("unknown card id {}", p.card_id))?;
+        Ok(Json(ReviewResult {
+            due: card.due.to_rfc3339_opts(SecondsFormat::Secs, true),
+            interval: interval_text(card.due - now),
+            answers: item.fields.answers(direction),
+            item,
+        }))
+    }
+}
+
+/// A duration in the largest whole unit, e.g. "10 minutes", "1 day".
+fn interval_text(d: TimeDelta) -> String {
+    let (n, unit) = if d < TimeDelta::hours(1) {
+        (d.num_minutes(), "minute")
+    } else if d < TimeDelta::days(1) {
+        (d.num_hours(), "hour")
+    } else {
+        (d.num_days(), "day")
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
 fn trim(s: &mut String) {
