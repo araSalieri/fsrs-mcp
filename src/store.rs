@@ -93,6 +93,14 @@ pub enum UndoRefusal {
     NotLatest,
 }
 
+/// A Card rescheduled by `Store::review`, with the id of the Review recorded.
+pub struct Reviewed {
+    pub card: FsrsCard,
+    pub direction: Direction,
+    pub item: Item,
+    pub review_id: i64,
+}
+
 /// The single SQLite connection. One user, so one mutex is enough.
 pub struct Store {
     conn: Mutex<Connection>,
@@ -308,14 +316,14 @@ impl Store {
         .collect()
     }
 
-    /// Schedules Card `id` with `rating` and records the Review with the Card's state before it, all or nothing. Returns the rescheduled Card with its direction, Item and the Review's id, or None if there is no such Card.
+    /// Schedules Card `id` with `rating` and records the Review with the Card's state before it, all or nothing. Returns the rescheduled Card, or None if there is no such Card.
     pub fn review(
         &self,
         id: i64,
         fsrs: &FSRS,
         rating: Rating,
         now: DateTime<Utc>,
-    ) -> rusqlite::Result<Option<(FsrsCard, Direction, Item, i64)>> {
+    ) -> rusqlite::Result<Option<Reviewed>> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let Some((card, direction, item)) = tx
@@ -365,7 +373,12 @@ impl Store {
         )?;
         let review_id = tx.last_insert_rowid();
         tx.commit()?;
-        Ok(Some((next, direction, item, review_id)))
+        Ok(Some(Reviewed {
+            card: next,
+            direction,
+            item,
+            review_id,
+        }))
     }
 
     /// Puts Review `id`'s Card back as it was before it and deletes the Review, all or nothing. Refuses a Review that is unknown, recorded before undo existed, or not its Card's latest.

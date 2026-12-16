@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::Config,
-    store::{Store, UndoRefusal},
+    store::{Reviewed, Store, UndoRefusal},
 };
 
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -747,7 +747,12 @@ impl Tools {
         });
         let rating = if p.pass { Rating::Good } else { Rating::Again };
         let now = (self.clock)();
-        let (card, direction, item, review_id) = self
+        let Reviewed {
+            card,
+            direction,
+            item,
+            review_id,
+        } = self
             .store
             .review(p.card_id, &fsrs, rating, now)
             .map_err(|e| e.to_string())?
