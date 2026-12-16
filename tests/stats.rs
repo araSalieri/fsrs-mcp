@@ -329,6 +329,11 @@ async fn the_deck_and_tag_filters_narrow_every_count_and_struggling_cards() {
     );
     assert_eq!(struggling(&s), [("たべる", Direction::Meaning, 3)]);
 
+    // A blank filter is no filter.
+    let s = h.get_stats(None, Some(""), Some(" ")).await.unwrap();
+    assert_eq!(s.decks.len(), 2);
+    assert_eq!(s.struggling.len(), 3);
+
     let s = h.get_stats(None, None, Some("n3")).await.unwrap();
     assert!(s.decks.is_empty() && s.kinds.is_empty() && s.struggling.is_empty());
     assert_eq!(s.total.reviews, 0);

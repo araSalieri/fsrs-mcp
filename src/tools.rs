@@ -691,8 +691,8 @@ impl Tools {
         let cards = self
             .store
             .due_cards(
-                p.deck.as_deref().map(str::trim),
-                p.tag.as_deref().map(str::trim),
+                trimmed(&p.deck),
+                trimmed(&p.tag),
                 limit,
                 now,
                 self.day_start(now),
@@ -787,10 +787,7 @@ Change a deck's cap with `set_deck_new_per_day`.",
                 .and_then(|d| self.local_midnight(d))
                 .unwrap_or(DateTime::<Utc>::MAX_UTC)
         });
-        let (deck, tag) = (
-            p.deck.as_deref().map(str::trim),
-            p.tag.as_deref().map(str::trim),
-        );
+        let (deck, tag) = (trimmed(&p.deck), trimmed(&p.tag));
         let mut stats = self
             .store
             .stats(deck, tag, since, day_ends)

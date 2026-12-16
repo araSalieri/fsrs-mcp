@@ -222,4 +222,6 @@ async fn get_due_filters_by_tag_as_well_as_deck() {
 
     assert_eq!(cards(&n5), [("ねこ", Meaning)]);
     assert_eq!(cards(&animals), [("ねこ", Meaning), ("いぬ", Meaning)]);
+    // A blank filter is no filter.
+    assert_eq!(h.get_due_tagged(Some(" "), "").await.unwrap().len(), 4);
 }
