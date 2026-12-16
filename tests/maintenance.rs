@@ -12,6 +12,7 @@ fn update(item_id: i64) -> UpdateItemParams {
         item_id,
         fields: FieldChanges::default(),
         tags: None,
+        suspended: None,
     }
 }
 
@@ -35,6 +36,7 @@ fn query(q: &str) -> FindItemsParams {
         deck: None,
         kind: None,
         tag: None,
+        suspended: None,
         limit: None,
     }
 }
@@ -443,9 +445,9 @@ async fn updates_are_validated_like_add_items_and_change_nothing_when_refused() 
     ] {
         let err = h
             .update_item(UpdateItemParams {
-                item_id: id,
                 fields,
                 tags,
+                ..update(id)
             })
             .await
             .unwrap_err();

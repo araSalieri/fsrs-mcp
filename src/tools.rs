@@ -565,6 +565,8 @@ pub struct FindItemsParams {
     pub kind: Option<String>,
     /// Only Items with this Tag.
     pub tag: Option<String>,
+    /// True for only Suspended Items, false for only active ones. Omit for both.
+    pub suspended: Option<bool>,
     /// How many Items to return, default 20, at most 100.
     pub limit: Option<u32>,
 }
@@ -584,6 +586,8 @@ pub struct CardStatus {
 pub struct ItemCards {
     #[serde(flatten)]
     pub item: Item,
+    /// Whether it is a Suspended Item.
+    pub suspended: bool,
     pub cards: Vec<CardStatus>,
 }
 
@@ -626,6 +630,8 @@ pub struct UpdateItemParams {
     pub fields: FieldChanges,
     /// New full list of Tags. Omit to keep the current ones.
     pub tags: Option<Vec<String>>,
+    /// True to suspend the Item, false to resume it. Omit to keep it as it is.
+    pub suspended: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -802,7 +808,7 @@ Change a Deck's cap with `set_deck_new_per_day`.",
     }
 
     #[tool(
-        description = "Find Items by text in their Written Form, Reading, Meanings, or a Basic prompt and answers, ignoring case, to get their ids for `update_item` or `delete_item`. Filter by Deck, kind or Tag. Returns each Item with its Cards' SRS Stage and next due, oldest Item first.",
+        description = "Find Items by text in their Written Form, Reading, Meanings, or a Basic prompt and answers, ignoring case, to get their ids for `update_item` or `delete_item`. Filter by Deck, kind, Tag or whether it is suspended. Returns each Item with whether it is suspended and its Cards' SRS Stage and next due, oldest Item first.",
         annotations(read_only_hint = true)
     )]
     pub async fn find_items(
@@ -824,6 +830,7 @@ Change a Deck's cap with `set_deck_new_per_day`.",
                 trimmed(&p.deck),
                 kind,
                 trimmed(&p.tag),
+                p.suspended,
                 p.limit.unwrap_or(20).min(100),
             )
             .map_err(|e| e.to_string())?;
@@ -831,10 +838,12 @@ Change a Deck's cap with `set_deck_new_per_day`.",
     }
 
     #[tool(
-        description = "Change an Item's fields or Tags. Only the fields given change, and every Card keeps its schedule and history. \
+        description = "Change an Item's fields or Tags, or suspend or resume it. Only the fields given change, and every Card keeps its schedule and history. \
 A Reading left out on add follows a new all-kana Written Form. \
 If the change alters which Cards the Item needs (e.g. a kana-only Word gains kanji and so a reading Card), the new Card starts as new and a Card no longer needed is deleted with its history. \
-Validated like `add_items`; a change that would duplicate another Item in the Deck is refused. Returns the Item with its Cards.",
+Validated like `add_items`; a change that would duplicate another Item in the Deck is refused. \
+`suspended: true` makes it a Suspended Item, whose Cards are never offered but keep their schedules; `false` resumes it, and Cards that fell due meanwhile come up at once. Suspend only when the learner asks. \
+Returns the Item with whether it is suspended and its Cards.",
         annotations(destructive_hint = false)
     )]
     pub async fn update_item(
@@ -884,7 +893,7 @@ Validated like `add_items`; a change that would duplicate another Item in the De
         self.check_unique(&item.deck, &item.fields, Some(id))?;
         let updated = self
             .store
-            .update_item(item, (self.clock)())
+            .update_item(item, p.suspended, (self.clock)())
             .map_err(|e| e.to_string())?;
         Ok(Json(updated))
     }
