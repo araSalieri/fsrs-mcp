@@ -68,15 +68,7 @@ impl Harness {
         deck: Option<&str>,
         limit: Option<u32>,
     ) -> Result<Vec<DueCard>, String> {
-        let params = GetDueParams {
-            deck: deck.map(Into::into),
-            tag: None,
-            limit,
-        };
-        self.tools
-            .get_due(Parameters(params))
-            .await
-            .map(|Json(r)| r.cards)
+        self.get_due_filtered(deck, None, limit).await
     }
 
     /// Due Cards with this Tag, optionally only in `deck`.
@@ -85,10 +77,19 @@ impl Harness {
         deck: Option<&str>,
         tag: &str,
     ) -> Result<Vec<DueCard>, String> {
+        self.get_due_filtered(deck, Some(tag), None).await
+    }
+
+    async fn get_due_filtered(
+        &self,
+        deck: Option<&str>,
+        tag: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Vec<DueCard>, String> {
         let params = GetDueParams {
             deck: deck.map(Into::into),
-            tag: Some(tag.into()),
-            limit: None,
+            tag: tag.map(Into::into),
+            limit,
         };
         self.tools
             .get_due(Parameters(params))
