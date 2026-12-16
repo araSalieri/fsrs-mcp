@@ -543,9 +543,9 @@ impl Store {
     ) -> rusqlite::Result<ItemCards> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        tx.execute(
+        let suspended = tx.query_row(
             "UPDATE items SET written_form = ?2, fields = ?3, tags = ?4,
-                suspended = COALESCE(?5, suspended) WHERE id = ?1",
+                suspended = COALESCE(?5, suspended) WHERE id = ?1 RETURNING suspended",
             params![
                 item.id,
                 item.fields.written_form(),
@@ -553,6 +553,7 @@ impl Store {
                 serde_json::to_string(&item.tags).unwrap(),
                 suspended
             ],
+            |r| r.get(0),
         )?;
         let directions: Vec<_> = item
             .fields
@@ -571,7 +572,7 @@ impl Store {
                 params![item.id, direction, now.timestamp()],
             )?;
         }
-        let updated = item_cards(&tx, item)?;
+        let updated = item_cards(&tx, item, suspended)?;
         tx.commit()?;
         Ok(updated)
     }
@@ -595,7 +596,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let items = conn
             .prepare(&format!(
-                "SELECT i.id, i.deck, i.fields, i.tags FROM items i
+                "SELECT i.id, i.deck, i.fields, i.tags, i.suspended FROM items i
                  WHERE {IN_DECK_WITH_TAG} AND (:kind IS NULL OR i.kind = :kind)
                    AND (:suspended IS NULL OR i.suspended = :suspended)
                    AND (:query IS NULL OR EXISTS (
@@ -613,20 +614,18 @@ impl Store {
                     ":suspended": suspended,
                     ":limit": limit,
                 },
-                |r| item(r, 0),
+                |r| Ok((item(r, 0)?, r.get(4)?)),
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        items.into_iter().map(|i| item_cards(&conn, i)).collect()
+        items
+            .into_iter()
+            .map(|(i, suspended)| item_cards(&conn, i, suspended))
+            .collect()
     }
 }
 
-/// `item` with whether it is suspended and each of its Cards, in the order they were made.
-fn item_cards(conn: &Connection, item: Item) -> rusqlite::Result<ItemCards> {
-    let suspended = conn.query_row(
-        "SELECT suspended FROM items WHERE id = ?1",
-        [item.id],
-        |r| r.get(0),
-    )?;
+/// `item` with whether it is `suspended` and each of its Cards, in the order they were made.
+fn item_cards(conn: &Connection, item: Item, suspended: bool) -> rusqlite::Result<ItemCards> {
     let cards = conn
         .prepare("SELECT id, direction, state, scheduled_days, due FROM cards WHERE item_id = ?1 ORDER BY id")?
         .query_map([item.id], |r| {
