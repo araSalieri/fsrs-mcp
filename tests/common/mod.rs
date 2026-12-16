@@ -101,6 +101,12 @@ impl Harness {
             .map(|Json(r)| r)
     }
 
+    /// Passes an Item's first Card and moves a day on, so its other Cards come.
+    pub async fn introduce(&self, item: &AddedItem) {
+        self.review(item.cards[0].id, true).await.unwrap();
+        self.advance(Duration::days(1));
+    }
+
     /// Moves the clock to when a reviewed Card is next due.
     pub fn advance_to(&self, r: &ReviewResult) {
         *self.now.lock().unwrap() = due(r);

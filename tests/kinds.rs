@@ -19,6 +19,7 @@ async fn a_kanji_gets_meaning_and_reading_cards_where_any_reading_passes() {
         )
         .await
         .unwrap();
+    h.introduce(&added[0]).await;
     let due = h.get_due(None, None).await.unwrap();
 
     let directions: Vec<_> = added[0].cards.iter().map(|c| c.direction).collect();
@@ -32,19 +33,21 @@ async fn a_kanji_gets_meaning_and_reading_cards_where_any_reading_passes() {
 async fn a_phrase_gets_meaning_production_and_listening_cards() {
     let h = Harness::new();
 
-    h.add_items(
-        "japanese",
-        vec![
-            phrase(
-                "お疲れ様です",
-                "おつかれさまです",
-                &["thanks for your work"],
-            ),
-            phrase("いただきます", "", &["let's eat"]),
-        ],
-    )
-    .await
-    .unwrap();
+    let added = h
+        .add_items(
+            "japanese",
+            vec![
+                phrase(
+                    "お疲れ様です",
+                    "おつかれさまです",
+                    &["thanks for your work"],
+                ),
+                phrase("いただきます", "", &["let's eat"]),
+            ],
+        )
+        .await
+        .unwrap();
+    h.introduce(&added[0]).await;
     let due = h.get_due(None, None).await.unwrap();
 
     assert_eq!(
@@ -54,14 +57,12 @@ async fn a_phrase_gets_meaning_production_and_listening_cards() {
             ("お疲れ様です", Production),
             ("お疲れ様です", Listening),
             ("いただきます", Meaning),
-            ("いただきます", Production),
-            ("いただきます", Listening),
         ]
     );
     assert_eq!(due[0].answers, ["thanks for your work"]);
     assert_eq!(due[1].answers, ["おつかれさまです"]);
     assert_eq!(due[2].answers, ["thanks for your work"]);
-    assert_eq!(due[4].answers, ["いただきます"]);
+    assert_eq!(due[3].answers, ["let's eat"]);
 }
 
 #[tokio::test]
@@ -177,7 +178,7 @@ async fn an_item_with_the_same_deck_kind_and_written_form_is_refused_naming_the_
     assert!(in_call.contains("item 1"), "{in_call}");
     assert_eq!(
         h.get_due(Some("japanese"), Some(100)).await.unwrap().len(),
-        5
+        2
     );
 }
 
@@ -208,14 +209,6 @@ async fn get_due_filters_by_tag_as_well_as_deck() {
     let n5 = h.get_due_tagged(None, " jlpt-n5 ").await.unwrap();
     let animals = h.get_due_tagged(Some("japanese"), "animals").await.unwrap();
 
-    assert_eq!(cards(&n5), [("ねこ", Meaning), ("ねこ", Production)]);
-    assert_eq!(
-        cards(&animals),
-        [
-            ("ねこ", Meaning),
-            ("ねこ", Production),
-            ("いぬ", Meaning),
-            ("いぬ", Production)
-        ]
-    );
+    assert_eq!(cards(&n5), [("ねこ", Meaning)]);
+    assert_eq!(cards(&animals), [("ねこ", Meaning), ("いぬ", Meaning)]);
 }

@@ -22,7 +22,7 @@ async fn reviewing_a_card_holds_its_sibling_cards_until_local_midnight() {
 
     h.review(added[0].cards[0].id, true).await.unwrap();
 
-    let dog = [("犬", Meaning), ("犬", Reading), ("犬", Production)];
+    let dog = [("犬", Meaning)];
     assert_eq!(cards(&h.get_due(None, None).await.unwrap()), dog);
     // 23:59 the same day: the reviewed Card is due again, its siblings still wait.
     h.advance(Duration::minutes(11 * 60 + 59));
@@ -40,8 +40,6 @@ async fn reviewing_a_card_holds_its_sibling_cards_until_local_midnight() {
             ("食べる", Reading),
             ("食べる", Production),
             ("犬", Meaning),
-            ("犬", Reading),
-            ("犬", Production),
         ]
     );
 }

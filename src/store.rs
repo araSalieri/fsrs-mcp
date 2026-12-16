@@ -172,6 +172,8 @@ impl Store {
                AND NOT EXISTS (SELECT 1 FROM cards s JOIN reviews r ON r.card_id = s.id
                                WHERE s.item_id = c.item_id AND s.id != c.id
                                  AND r.reviewed_at >= :day_start)
+               AND (c.direction IN ('meaning', 'basic')
+                    OR EXISTS (SELECT 1 FROM cards s WHERE s.item_id = c.item_id AND s.state != :new))
                AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))
              ORDER BY c.state = :new, CASE WHEN c.state = :new THEN i.created_at ELSE c.due END,
                       i.id, c.id

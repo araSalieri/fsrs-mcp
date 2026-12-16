@@ -16,13 +16,6 @@ async fn items_and_cards_survive_reopening_the_database() {
         .await
         .unwrap();
 
-    assert_eq!(
-        cards(&due),
-        [
-            ("食べる", Meaning),
-            ("食べる", Reading),
-            ("食べる", Production)
-        ]
-    );
+    assert_eq!(cards(&due), [("食べる", Meaning)]);
     assert_eq!(due[0].item, added[0].item);
 }

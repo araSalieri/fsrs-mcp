@@ -1,7 +1,11 @@
 mod common;
 
-use common::{Harness, cards, strings, word};
-use fsrs_mcp::tools::{Direction::*, ItemFields};
+use common::{Harness, cards, config, strings, word};
+use fsrs_mcp::{
+    config::Config,
+    store::Store,
+    tools::{Direction::*, ItemFields},
+};
 
 #[tokio::test]
 async fn a_word_with_kanji_gets_meaning_reading_and_production_cards() {
@@ -11,6 +15,7 @@ async fn a_word_with_kanji_gets_meaning_reading_and_production_cards() {
         .add_items("japanese", vec![word("食べる", "たべる", &["to eat"])])
         .await
         .unwrap();
+    h.introduce(&added[0]).await;
     let due = h.get_due(None, None).await.unwrap();
 
     assert_eq!(added.len(), 1);
@@ -45,9 +50,11 @@ async fn a_word_with_kanji_gets_meaning_reading_and_production_cards() {
 async fn a_kana_only_word_gets_meaning_and_production_cards_with_its_reading_defaulted() {
     let h = Harness::new();
 
-    h.add_items("japanese", vec![word("ちょっと", "", &["a little"])])
+    let added = h
+        .add_items("japanese", vec![word("ちょっと", "", &["a little"])])
         .await
         .unwrap();
+    h.introduce(&added[0]).await;
     let due = h.get_due(None, None).await.unwrap();
 
     assert_eq!(
@@ -58,7 +65,7 @@ async fn a_kana_only_word_gets_meaning_and_production_cards_with_its_reading_def
 }
 
 #[tokio::test]
-async fn new_cards_come_in_the_order_their_items_were_added() {
+async fn new_items_come_in_the_order_they_were_added() {
     let h = Harness::new();
     h.add_items("japanese", vec![word("ちょっと", "", &["a little"])])
         .await
@@ -75,32 +82,21 @@ async fn new_cards_come_in_the_order_their_items_were_added() {
 
     assert_eq!(
         cards(&all),
-        [
-            ("ちょっと", Meaning),
-            ("ちょっと", Production),
-            ("ねこ", Meaning),
-            ("ねこ", Production),
-            ("犬", Meaning),
-            ("犬", Reading),
-            ("犬", Production)
-        ]
+        [("ちょっと", Meaning), ("ねこ", Meaning), ("犬", Meaning)]
     );
-    assert_eq!(
-        cards(&japanese),
-        [
-            ("ちょっと", Meaning),
-            ("ちょっと", Production),
-            ("犬", Meaning),
-            ("犬", Reading),
-            ("犬", Production)
-        ]
-    );
+    assert_eq!(cards(&japanese), [("ちょっと", Meaning), ("犬", Meaning)]);
 }
 
 #[tokio::test]
 async fn get_due_returns_10_cards_by_default_and_at_most_100() {
-    let h = Harness::new();
-    let items = (0..60)
+    let h = Harness::with(
+        Store::open_in_memory().unwrap(),
+        Config {
+            new_per_day: 1000,
+            ..config()
+        },
+    );
+    let items = (0..150)
         .map(|i| word(&format!("{i}"), "かず", &["number"]))
         .collect();
     h.add_items("numbers", items).await.unwrap();
