@@ -4,10 +4,18 @@ use chrono::{DateTime, Utc};
 use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
-use crate::tools::{AddedItem, CardRef, Direction, DueCard, Item, NewItem, Stage};
+use crate::tools::{
+    AddedItem, CardRef, Direction, DueCard, Item, NewItem, Stage, StatsResult, StrugglingCard,
+};
 
 /// The `state` column value of a never reviewed Card.
 const STATE_NEW: i64 = State::New as i64;
+/// The `state` column value of a Card past learning.
+const STATE_REVIEW: i64 = State::Review as i64;
+/// A Struggling Card has at least this many Lapses.
+const STRUGGLING_LAPSES: i64 = 3;
+/// `get_stats` lists at most this many Struggling Cards.
+const STRUGGLING_MAX: i64 = 10;
 
 /// Schema steps, applied in order. `user_version` holds how many have run. Timestamps are UTC unix seconds. FSRS columns default to rs-fsrs's `Card::default()`, and state 0 is `State::New`.
 const MIGRATIONS: &[&str] = &["
@@ -263,6 +271,90 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(Some((next, direction, item)))
+    }
+
+    /// Stats over Cards in `deck` and with `tag`, counting Reviews since `since`. Forecast day `i` ends at `day_ends[i]`.
+    pub fn stats(
+        &self,
+        deck: Option<&str>,
+        tag: Option<&str>,
+        since: DateTime<Utc>,
+        day_ends: [DateTime<Utc>; 7],
+    ) -> rusqlite::Result<StatsResult> {
+        let conn = self.conn.lock().unwrap();
+        // One row per Card, summed below.
+        let mut stmt = conn.prepare(
+            "SELECT i.deck, COALESCE(r.reviews, 0), COALESCE(r.passed, 0),
+                    COALESCE(r.past_learning, 0), i.kind, c.direction,
+                    c.state, c.scheduled_days, c.due
+             FROM cards c JOIN items i ON i.id = c.item_id LEFT JOIN (
+                SELECT card_id, COUNT(*) AS reviews,
+                       SUM(state_before = :review AND pass) AS passed,
+                       SUM(state_before = :review) AS past_learning
+                FROM reviews WHERE reviewed_at >= :since GROUP BY card_id
+             ) r ON r.card_id = c.id
+             WHERE (:deck IS NULL OR i.deck = :deck)
+               AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))",
+        )?;
+        let args = named_params! {
+            ":deck": deck,
+            ":tag": tag,
+            ":since": since.timestamp(),
+            ":review": STATE_REVIEW,
+        };
+        let mut rows = stmt.query(args)?;
+        let mut s = StatsResult::default();
+        while let Some(r) = rows.next()? {
+            let fsrs_state = state(r.get(6)?);
+            let stage = Stage::of(fsrs_state, r.get(7)?);
+            let due: i64 = r.get(8)?;
+            // Overdue Cards fall in day 0, as it ends first.
+            let due_day = day_ends
+                .iter()
+                .position(|end| due < end.timestamp())
+                .filter(|_| fsrs_state != State::New);
+            let counts = (r.get(1)?, r.get(2)?, r.get(3)?);
+            for stats in [
+                &mut s.total,
+                s.decks.entry(r.get(0)?).or_default(),
+                s.kinds.entry(r.get(4)?).or_default(),
+                s.directions.entry(r.get(5)?).or_default(),
+            ] {
+                stats.add_card(stage, due_day, counts.0, counts.1, counts.2);
+            }
+        }
+        Ok(s)
+    }
+
+    /// Up to `STRUGGLING_MAX` Struggling Cards in `deck` and with `tag`, most Lapses first, then by id.
+    pub fn struggling(
+        &self,
+        deck: Option<&str>,
+        tag: Option<&str>,
+    ) -> rusqlite::Result<Vec<StrugglingCard>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT c.id, c.direction, c.lapses, i.id, i.deck, i.fields, i.tags
+             FROM cards c JOIN items i ON i.id = c.item_id
+             WHERE c.lapses >= :min_lapses AND (:deck IS NULL OR i.deck = :deck)
+               AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))
+             ORDER BY c.lapses DESC, c.id LIMIT :max",
+        )?;
+        let args = named_params! {
+            ":deck": deck,
+            ":tag": tag,
+            ":min_lapses": STRUGGLING_LAPSES,
+            ":max": STRUGGLING_MAX,
+        };
+        stmt.query_map(args, |r| {
+            Ok(StrugglingCard {
+                id: r.get(0)?,
+                direction: Direction::parse(&r.get::<_, String>(1)?),
+                lapses: r.get(2)?,
+                item: item(r, 3)?,
+            })
+        })?
+        .collect()
     }
 }
 
