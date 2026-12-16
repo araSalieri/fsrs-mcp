@@ -262,6 +262,54 @@ impl Store {
         Ok(Some((next, direction, item)))
     }
 
+    /// Item `id`, if there is one.
+    pub fn item(&self, id: i64) -> rusqlite::Result<Option<Item>> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT id, deck, fields, tags FROM items WHERE id = ?1",
+                [id],
+                |r| item(r, 0),
+            )
+            .optional()
+    }
+
+    /// Saves an already validated `item`'s fields and tags, adds the Cards its fields now need as New and deletes those they no longer need with their Reviews, all or nothing.
+    pub fn update_item(&self, item: Item, now: DateTime<Utc>) -> rusqlite::Result<ItemCards> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE items SET written_form = ?2, fields = ?3, tags = ?4 WHERE id = ?1",
+            params![
+                item.id,
+                item.fields.written_form(),
+                serde_json::to_string(&item.fields).unwrap(),
+                serde_json::to_string(&item.tags).unwrap()
+            ],
+        )?;
+        let directions: Vec<_> = item
+            .fields
+            .directions()
+            .iter()
+            .map(|d| d.as_str())
+            .collect();
+        tx.execute(
+            "DELETE FROM cards WHERE item_id = ?1 AND direction NOT IN (SELECT value FROM json_each(?2))",
+            params![item.id, serde_json::to_string(&directions).unwrap()],
+        )?;
+        for direction in directions {
+            tx.execute(
+                "INSERT OR IGNORE INTO cards (item_id, direction, created_at, due, last_review)
+                 VALUES (?1, ?2, ?3, ?3, ?3)",
+                params![item.id, direction, now.timestamp()],
+            )?;
+        }
+        let updated = item_cards(&tx, item)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
     /// Items whose text fields contain `query` ignoring ASCII case, optionally only in `deck`, of `kind` and with `tag`, oldest first, each with its Cards.
     pub fn find_items(
         &self,

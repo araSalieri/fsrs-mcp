@@ -444,6 +444,42 @@ pub struct FoundItems {
     pub items: Vec<ItemCards>,
 }
 
+/// Fields to change. Each one left out keeps its current value. Give only fields the Item's kind has.
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct FieldChanges {
+    /// New written form (kanji, word or phrase).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub written_form: Option<String>,
+    /// New reading in kana (word or phrase).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reading: Option<String>,
+    /// New full list of meanings (kanji, word or phrase).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meanings: Option<Vec<String>>,
+    /// New full list of on readings (kanji).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_readings: Option<Vec<String>>,
+    /// New full list of kun readings (kanji).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kun_readings: Option<Vec<String>>,
+    /// New prompt (basic).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// New full list of accepted answers (basic).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UpdateItemParams {
+    /// The Item's id, e.g. from `find_items`.
+    pub item_id: i64,
+    #[serde(flatten)]
+    pub fields: FieldChanges,
+    /// New full list of tags. Omit to keep the current ones.
+    pub tags: Option<Vec<String>>,
+}
+
 /// The MCP tool handler. `clock` gives "now", so tests can control time.
 #[derive(Clone)]
 pub struct Tools {
@@ -480,16 +516,8 @@ impl Tools {
                     j + 1
                 ));
             }
-            if let Some(id) = self
-                .store
-                .item_id(&p.deck, kind, form)
-                .map_err(|e| e.to_string())?
-            {
-                return Err(format!(
-                    "item {i}: deck {:?} already has the {kind} {form:?}, with id {id}",
-                    p.deck
-                ));
-            }
+            self.check_unique(&p.deck, &item.fields, None)
+                .map_err(|e| format!("item {i}: {e}"))?;
         }
         let items = self
             .store
@@ -560,6 +588,65 @@ impl Tools {
             )
             .map_err(|e| e.to_string())?;
         Ok(Json(FoundItems { items }))
+    }
+
+    #[tool(
+        description = "Change an Item's fields or tags. Only the fields given change, and every Card keeps its schedule and history. \
+If the change alters which Cards the Item needs (e.g. a kana-only word gains kanji and so a reading Card), the new Card starts as new and a Card no longer needed is deleted with its history. \
+Validated like `add_items`; a change that would duplicate another Item in the deck is refused. Returns the Item with its Cards.",
+        annotations(destructive_hint = false)
+    )]
+    pub async fn update_item(
+        &self,
+        Parameters(p): Parameters<UpdateItemParams>,
+    ) -> Result<Json<ItemCards>, String> {
+        let id = p.item_id;
+        let mut item = self
+            .store
+            .item(id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("unknown item id {id}"))?;
+        let kind = item.fields.kind();
+        let mut fields = serde_json::to_value(&item.fields).unwrap();
+        for (key, value) in serde_json::to_value(p.fields).unwrap().as_object().unwrap() {
+            let Some(old) = fields.get_mut(key) else {
+                return Err(format!("a {kind} has no {key}"));
+            };
+            *old = value.clone();
+        }
+        item.fields = serde_json::from_value(fields).unwrap();
+        item.fields.clean()?;
+        if let Some(tags) = p.tags {
+            item.tags = tags;
+        }
+        self.check_unique(&item.deck, &item.fields, Some(id))?;
+        let updated = self
+            .store
+            .update_item(item, (self.clock)())
+            .map_err(|e| e.to_string())?;
+        Ok(Json(updated))
+    }
+}
+
+impl Tools {
+    /// Refuses `fields` if an Item in `deck` other than `except` has the same kind and Written Form.
+    fn check_unique(
+        &self,
+        deck: &str,
+        fields: &ItemFields,
+        except: Option<i64>,
+    ) -> Result<(), String> {
+        let (kind, form) = (fields.kind(), fields.written_form());
+        match self
+            .store
+            .item_id(deck, kind, form)
+            .map_err(|e| e.to_string())?
+        {
+            Some(id) if Some(id) != except => Err(format!(
+                "deck {deck:?} already has the {kind} {form:?}, with id {id}"
+            )),
+            _ => Ok(()),
+        }
     }
 }
 

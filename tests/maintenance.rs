@@ -1,7 +1,32 @@
 mod common;
 
-use common::{Harness, basic, kanji, word};
-use fsrs_mcp::tools::{Direction::*, FindItemsParams, ItemCards, Stage};
+use chrono::Duration;
+use common::{Harness, basic, kanji, strings, word};
+use fsrs_mcp::tools::{
+    Direction::*, FieldChanges, FindItemsParams, ItemCards, ItemFields, Stage, UpdateItemParams,
+};
+
+/// An update of Item `item_id` that changes nothing.
+fn update(item_id: i64) -> UpdateItemParams {
+    UpdateItemParams {
+        item_id,
+        fields: FieldChanges::default(),
+        tags: None,
+    }
+}
+
+/// An update of Item `item_id` that changes only these fields.
+fn change(item_id: i64, fields: FieldChanges) -> UpdateItemParams {
+    UpdateItemParams {
+        fields,
+        ..update(item_id)
+    }
+}
+
+/// Each Card's direction and Stage.
+fn stages(item: &ItemCards) -> Vec<(fsrs_mcp::tools::Direction, Stage)> {
+    item.cards.iter().map(|c| (c.direction, c.stage)).collect()
+}
 
 /// A search for `query` with no filters.
 fn query(q: &str) -> FindItemsParams {
@@ -146,4 +171,67 @@ async fn find_filters_by_deck_kind_and_tag_and_respects_the_limit() {
     assert_eq!(forms(&found), ["水", "水"]);
     assert_eq!(h.find_items(all()).await.unwrap().len(), 4);
     assert_eq!(h.find_items(query("tea")).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_update_changes_only_the_given_fields_and_keeps_every_cards_schedule() {
+    let h = Harness::new();
+    let added = h
+        .add_items(
+            "japanese",
+            vec![
+                word("食べる", "たべる", &["to eat"]),
+                word("飲む", "のむ", &["to drink"]),
+            ],
+        )
+        .await
+        .unwrap();
+    let (eat, drink) = (&added[0], &added[1]);
+    // Two passes put both meaning Cards days out. 飲む is left alone to compare against.
+    for _ in 0..2 {
+        for item in [eat, drink] {
+            h.review(item.cards[0].id, true).await.unwrap();
+        }
+        h.advance(Duration::minutes(10));
+    }
+
+    let updated = h
+        .update_item(change(
+            eat.item.id,
+            FieldChanges {
+                meanings: Some(strings(&[" to eat ", "to have a meal"])),
+                ..Default::default()
+            },
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(updated.item.id, eat.item.id);
+    assert_eq!(updated.item.deck, "japanese");
+    assert_eq!(
+        updated.item.fields,
+        ItemFields::Word {
+            written_form: "食べる".into(),
+            reading: Some("たべる".into()),
+            meanings: strings(&["to eat", "to have a meal"]),
+        }
+    );
+    assert_eq!(
+        updated.cards.iter().map(|c| c.id).collect::<Vec<_>>(),
+        eat.cards.iter().map(|c| c.id).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        stages(&updated),
+        [
+            (Meaning, Stage::Adept),
+            (Reading, Stage::New),
+            (Production, Stage::New)
+        ]
+    );
+
+    h.advance(Duration::days(30));
+    let edited = h.review(eat.cards[0].id, true).await.unwrap();
+    let untouched = h.review(drink.cards[0].id, true).await.unwrap();
+    assert_eq!(edited.interval, untouched.interval);
+    assert_eq!(edited.answers, ["to eat", "to have a meal"]);
 }
