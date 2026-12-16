@@ -1,6 +1,6 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use chrono::{DateTime, Days, NaiveDate, SecondsFormat, TimeDelta, Utc};
 use rmcp::{
     Json, ServerHandler, handler::server::wrapper::Parameters, tool, tool_handler, tool_router,
 };
@@ -34,6 +34,7 @@ If the learner gave a correct meaning that is not listed, add it to the Item wit
 
 const GET_DUE: &str = concat!(
     "Get the Cards to quiz now: due reviews and Learning Cards, oldest due first, then new Cards in the order their Items were added. \
+Once a Card of an Item is reviewed, its other Cards wait until tomorrow. \
 Each Card has its id, direction, its Item (id, kind, deck, tags and fields), its accepted answers and its SRS Stage (new, beginner, adept, seasoned, expert, master). \
 Directions: \
 meaning shows the written form and asks for a meaning; \
@@ -52,6 +53,16 @@ Returns when the Card is next due, the interval until then, its Item, the accept
 and the Card's SRS Stage after this review, e.g. to tell the learner it is now adept. ",
     quiz_rules!()
 );
+
+const GET_STATS: &str = "Show how the learner is doing: Reviews and Retention over the last `days` local days (default 30), \
+Cards in each SRS Stage, Cards due on each of the next 7 local days, per deck, per kind, per direction and in total, \
+and the `struggling` Cards (3 or more Lapses) with their Items. \
+Call it when the learner asks about their progress, e.g. \"how am I doing?\". \
+Retention is the share of passed Reviews of Cards past learning. Compare it with the desired retention setting FSRS schedules for: \
+well below it means the Cards are too hard or the target too high, and a few Reviews say little. \
+A kind or direction well below the rest, such as listening or production, is a weak spot to point out. \
+Offer to drill the struggling Cards, or to rewrite their Items with `update_item` (e.g. a clearer meaning). \
+Filter by deck or tag to narrow every count.";
 
 /// An Item's kind and the fields that kind needs, tagged by `kind`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -408,6 +419,103 @@ pub struct ReviewResult {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetStatsParams {
+    /// How many local days back to count, today included. Default 30, at least 1.
+    pub days: Option<i64>,
+    /// Only this deck.
+    pub deck: Option<String>,
+    /// Only Cards whose Item has this tag.
+    pub tag: Option<String>,
+}
+
+/// Stats for a group of Cards.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct Stats {
+    /// Every Review in the window, including Reviews of Learning Cards.
+    pub reviews: i64,
+    /// Passed Reviews divided by Reviews of Cards past learning, in the window. Null when there were none.
+    pub retention: Option<f64>,
+    /// Cards in each SRS Stage now.
+    pub stages: StageCounts,
+    /// Cards due on each of the next 7 local days, today first. Today includes overdue Cards. New Cards are left out.
+    pub forecast: [i64; 7],
+    #[serde(skip)]
+    passed: i64,
+    #[serde(skip)]
+    past_learning: i64,
+}
+
+impl Stats {
+    /// Counts one Card in SRS Stage `stage`, due on forecast day `due_day` if any, with these Reviews in the window.
+    pub(crate) fn add_card(
+        &mut self,
+        stage: Stage,
+        due_day: Option<usize>,
+        reviews: i64,
+        passed: i64,
+        past_learning: i64,
+    ) {
+        *self.stages.get_mut(stage) += 1;
+        if let Some(day) = due_day {
+            self.forecast[day] += 1;
+        }
+        self.reviews += reviews;
+        self.passed += passed;
+        self.past_learning += past_learning;
+        // From the summed counts, never an average of averages.
+        self.retention =
+            (self.past_learning > 0).then(|| self.passed as f64 / self.past_learning as f64);
+    }
+}
+
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct StageCounts {
+    pub new: i64,
+    pub beginner: i64,
+    pub adept: i64,
+    pub seasoned: i64,
+    pub expert: i64,
+    pub master: i64,
+}
+
+impl StageCounts {
+    fn get_mut(&mut self, stage: Stage) -> &mut i64 {
+        match stage {
+            Stage::New => &mut self.new,
+            Stage::Beginner => &mut self.beginner,
+            Stage::Adept => &mut self.adept,
+            Stage::Seasoned => &mut self.seasoned,
+            Stage::Expert => &mut self.expert,
+            Stage::Master => &mut self.master,
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct StatsResult {
+    /// Per deck with a Card matching the filters.
+    pub decks: BTreeMap<String, Stats>,
+    /// Over every Card matching the filters.
+    pub total: Stats,
+    /// Per Item kind, e.g. "word".
+    pub kinds: BTreeMap<String, Stats>,
+    /// Per Card direction, e.g. "listening".
+    pub directions: BTreeMap<String, Stats>,
+    /// Up to 10 Struggling Cards matching the filters, most Lapses first.
+    pub struggling: Vec<StrugglingCard>,
+}
+
+/// A Card with 3 or more Lapses.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct StrugglingCard {
+    pub id: i64,
+    pub direction: Direction,
+    pub item: Item,
+    /// Lapses over all time.
+    pub lapses: i64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct FindItemsParams {
     /// Text to find in the written form, reading, meanings, or a basic prompt and answers, ignoring case. Omit to list every Item.
     pub query: Option<String>,
@@ -541,13 +649,15 @@ impl Tools {
         Parameters(p): Parameters<GetDueParams>,
     ) -> Result<Json<DueCards>, String> {
         let limit = p.limit.unwrap_or(10).min(100);
+        let now = (self.clock)();
         let cards = self
             .store
             .due_cards(
                 p.deck.as_deref().map(str::trim),
                 p.tag.as_deref().map(str::trim),
                 limit,
-                (self.clock)(),
+                now,
+                self.day_start(now),
             )
             .map_err(|e| e.to_string())?;
         Ok(Json(DueCards { cards }))
@@ -576,6 +686,42 @@ impl Tools {
             item,
             stage: Stage::of(card.state, card.scheduled_days),
         }))
+    }
+
+    #[tool(description = GET_STATS, annotations(read_only_hint = true))]
+    pub async fn get_stats(
+        &self,
+        Parameters(p): Parameters<GetStatsParams>,
+    ) -> Result<Json<StatsResult>, String> {
+        let days = p.days.unwrap_or(30);
+        if days < 1 {
+            return Err(format!("days must be at least 1, got {days}"));
+        }
+        let today = self.today((self.clock)());
+        // More days than the calendar holds means all time.
+        let since = today
+            .checked_sub_days(Days::new(days as u64 - 1))
+            .and_then(|d| self.local_midnight(d))
+            .unwrap_or(DateTime::<Utc>::MIN_UTC);
+        let day_ends = std::array::from_fn(|i| {
+            today
+                .checked_add_days(Days::new(i as u64 + 1))
+                .and_then(|d| self.local_midnight(d))
+                .unwrap_or(DateTime::<Utc>::MAX_UTC)
+        });
+        let (deck, tag) = (
+            p.deck.as_deref().map(str::trim),
+            p.tag.as_deref().map(str::trim),
+        );
+        let mut stats = self
+            .store
+            .stats(deck, tag, since, day_ends)
+            .map_err(|e| e.to_string())?;
+        stats.struggling = self
+            .store
+            .struggling(deck, tag)
+            .map_err(|e| e.to_string())?;
+        Ok(Json(stats))
     }
 
     #[tool(
@@ -654,6 +800,25 @@ Validated like `add_items`; a change that would duplicate another Item in the de
 }
 
 impl Tools {
+    /// The local date in `TZ` at `now`.
+    fn today(&self, now: DateTime<Utc>) -> NaiveDate {
+        now.with_timezone(&self.config.tz).date_naive()
+    }
+
+    /// When local day `day` starts in `TZ`, as UTC.
+    fn local_midnight(&self, day: NaiveDate) -> Option<DateTime<Utc>> {
+        let tz = self.config.tz;
+        // A DST gap can skip midnight; the day then starts at the first whole hour that exists.
+        (0..24)
+            .find_map(|h| day.and_hms_opt(h, 0, 0)?.and_local_timezone(tz).earliest())
+            .map(|t| t.with_timezone(&Utc))
+    }
+
+    /// The latest local midnight in `TZ` at or before `now`, as UTC.
+    fn day_start(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        self.local_midnight(self.today(now)).unwrap_or(now)
+    }
+
     /// Refuses `fields` if an Item in `deck` other than `except` has the same kind and Written Form.
     fn check_unique(
         &self,
