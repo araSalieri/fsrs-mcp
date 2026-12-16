@@ -14,7 +14,7 @@ _Avoid_: Label, topic
 
 **Item**:
 One thing you learn, added once and belonging to exactly one Deck. Its kind decides which Cards it has. Within a Deck, no two Items share a kind and Written Form.
-_Avoid_: Note, entry, subject
+_Avoid_: Note, entry
 
 **Kanji**:
 An Item for a single kanji character, with its Meanings and its on and kun Readings.

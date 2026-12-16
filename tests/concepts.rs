@@ -1,25 +1,10 @@
 mod common;
 
 use chrono::Duration;
-use common::{Harness, basic, cards, config, strings};
-use fsrs_mcp::{
-    config::Config,
-    store::Store,
-    tools::{
-        Direction::*, FieldChanges, FindItemsParams, ItemFields, NewItem, Stage, UpdateItemParams,
-    },
+use common::{Harness, basic, cards, concept, forms, strings};
+use fsrs_mcp::tools::{
+    Direction::*, FieldChanges, FindItemsParams, ItemFields, Stage, UpdateItemParams,
 };
-
-/// A Concept Item with no Tags.
-fn concept(question: &str, key_points: &[&str]) -> NewItem {
-    NewItem {
-        fields: ItemFields::Concept {
-            question: question.into(),
-            key_points: strings(key_points),
-        },
-        tags: vec![],
-    }
-}
 
 const HANDSHAKE: &str = "How does a TCP handshake work?";
 const POINTS: [&str; 3] = ["SYN from client", "SYN-ACK from server", "ACK from client"];
@@ -75,13 +60,8 @@ async fn a_concept_with_a_question_already_in_the_deck_is_refused() {
 
 #[tokio::test]
 async fn a_new_concept_is_offered_through_its_card_and_uses_one_cap_slot() {
-    let h = Harness::with(
-        Store::open_in_memory().unwrap(),
-        Config {
-            new_per_day: 1,
-            ..config()
-        },
-    );
+    let h = Harness::new();
+    h.set_deck_new_per_day("networking", Some(1)).await.unwrap();
     let added = h
         .add_items(
             "networking",
@@ -194,11 +174,8 @@ async fn find_items_finds_a_concept_by_its_question_or_key_points_and_filters_by
 
     for p in [query("handshake"), query("syn-ack"), kind("concept")] {
         let found = find(p).await.unwrap();
-        let forms: Vec<_> = found.iter().map(|f| f.item.fields.written_form()).collect();
-        assert_eq!(forms, [HANDSHAKE]);
+        assert_eq!(forms(&found), [HANDSHAKE]);
     }
-    let err = find(kind("essay")).await.unwrap_err();
-    assert!(err.contains("\"concept\""), "{err}");
 }
 
 #[tokio::test]

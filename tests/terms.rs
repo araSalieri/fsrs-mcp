@@ -1,21 +1,10 @@
 mod common;
 
 use chrono::Duration;
-use common::{Harness, basic, cards, strings};
+use common::{Harness, basic, cards, forms, strings, term};
 use fsrs_mcp::tools::{
-    Direction::*, FieldChanges, FindItemsParams, ItemFields, NewItem, Stage, UpdateItemParams,
+    Direction::*, FieldChanges, FindItemsParams, ItemFields, Stage, UpdateItemParams,
 };
-
-/// A Term Item with no Tags.
-fn term(term: &str, meanings: &[&str]) -> NewItem {
-    NewItem {
-        fields: ItemFields::Term {
-            term: term.into(),
-            meanings: strings(meanings),
-        },
-        tags: vec![],
-    }
-}
 
 const IDEMPOTENT: &str = "calling it twice has the same effect as once";
 
@@ -195,12 +184,6 @@ async fn find_items_finds_a_term_by_its_term_or_meanings_and_filters_by_kind_ter
         kind: kind.map(Into::into),
         ..Default::default()
     };
-    let forms = |found: Vec<fsrs_mcp::tools::ItemCards>| -> Vec<String> {
-        found
-            .iter()
-            .map(|f| f.item.fields.written_form().to_string())
-            .collect()
-    };
 
     let by_meaning = h.find_items(find("TWICE", None)).await.unwrap();
     let by_term = h
@@ -208,8 +191,8 @@ async fn find_items_finds_a_term_by_its_term_or_meanings_and_filters_by_kind_ter
         .await
         .unwrap();
 
-    assert_eq!(forms(by_meaning), ["idempotent"]);
-    assert_eq!(forms(by_term), ["idempotent"]);
+    assert_eq!(forms(&by_meaning), ["idempotent"]);
+    assert_eq!(forms(&by_term), ["idempotent"]);
 }
 
 #[tokio::test]
@@ -223,19 +206,4 @@ async fn get_stats_counts_a_term_under_kind_term() {
 
     assert_eq!(stats.kinds["term"].stages.new, 2);
     assert_eq!(stats.directions["recall"].stages.new, 1);
-}
-
-#[tokio::test]
-async fn the_unknown_kind_error_lists_term() {
-    let h = Harness::new();
-
-    let err = h
-        .find_items(FindItemsParams {
-            kind: Some("terms".into()),
-            ..Default::default()
-        })
-        .await
-        .unwrap_err();
-
-    assert!(err.contains("\"term\""), "{err}");
 }

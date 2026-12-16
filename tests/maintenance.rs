@@ -1,7 +1,7 @@
 mod common;
 
 use chrono::Duration;
-use common::{Harness, basic, kanji, strings, word};
+use common::{Harness, basic, forms, kanji, strings, word};
 use fsrs_mcp::tools::{
     Direction::*, FieldChanges, FindItemsParams, ItemCards, ItemFields, Stage, UpdateItemParams,
 };
@@ -33,11 +33,6 @@ fn query(q: &str) -> FindItemsParams {
         query: Some(q.into()),
         ..Default::default()
     }
-}
-
-/// Each found Item's Written Form, or prompt.
-fn forms(found: &[ItemCards]) -> Vec<&str> {
-    found.iter().map(|f| f.item.fields.written_form()).collect()
 }
 
 #[tokio::test]
@@ -158,6 +153,9 @@ async fn find_filters_by_deck_kind_and_tag_and_respects_the_limit() {
         .await
         .unwrap_err();
     assert!(err.contains("unknown kind \"kanjii\""), "{err}");
+    for k in ["kanji", "word", "phrase", "term", "concept", "basic"] {
+        assert!(err.contains(&format!("{k:?}")), "{err}");
+    }
     let found = h
         .find_items(FindItemsParams {
             tag: Some("n5".into()),
