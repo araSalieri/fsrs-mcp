@@ -184,7 +184,7 @@ fn both_quiz_tools_carry_the_quiz_rules() {
         for rule in [
             "never show the answers before the learner answers",
             "You grade",
-            "judge meanings sensibly",
+            "means the same",
             "must match the kana exactly",
             "romaji fails",
             "\"I don't know\" is a fail",

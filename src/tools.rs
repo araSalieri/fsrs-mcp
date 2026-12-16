@@ -12,12 +12,12 @@ use crate::{config::Config, store::Store};
 
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
-const ADD_ITEMS: &str = "Add Items to learn to a deck (the deck is created if new). The server makes one Card per direction of each Item. Every Reading is kana only, never romaji. Kinds, set by `kind`: \
+const ADD_ITEMS: &str = "Add Items to learn to a Deck (the Deck is created if new). The server makes one Card per direction of each Item. Every Reading is kana only, never romaji. Kinds, set by `kind`: \
 \"kanji\": one kanji as `written_form` (e.g. \"食\"), its English `meanings`, its `on_readings` (e.g. \"ショク\") and `kun_readings` with a dot before the okurigana (e.g. \"た.べる\"); gets meaning and reading Cards. \
-\"word\": its `written_form` (e.g. \"食べる\"), its `reading` (e.g. \"たべる\", may be left out when the written form is all kana) and its `meanings`; gets meaning, reading and production Cards, without the reading Card when written only in kana. \
-\"phrase\": a set expression or sentence, with `written_form` (e.g. \"お疲れ様です\"), `reading` and `meanings` as for a word; gets meaning, production and listening Cards. \
+\"word\": its `written_form` (e.g. \"食べる\"), its `reading` (e.g. \"たべる\", may be left out when the Written Form is all kana) and its `meanings`; gets meaning, reading and production Cards, without the reading Card when written only in kana. \
+\"phrase\": a set expression or sentence, with `written_form` (e.g. \"お疲れ様です\"), `reading` and `meanings` as for a Word; gets meaning, production and listening Cards. \
 \"basic\": anything not Japanese, a `prompt` and its accepted `answers`; gets one Card. \
-An Item with the same deck, kind and written form (or prompt) as an existing one is refused. \
+An Item with the same Deck, kind and Written Form (or prompt) as an existing one is refused. \
 If any Item is invalid nothing is added and the error names the Item. Returns each Item with its id and Cards.";
 
 // A macro, not a const, so `concat!` can put the rules into both quiz tools.
@@ -25,45 +25,45 @@ macro_rules! quiz_rules {
     () => {
         "Quiz rules: ask one Card at a time and never show the answers before the learner answers. \
 You grade: pass or fail, then call `review`. \
-For a meaning, judge meanings sensibly: \"eat\" passes for \"to eat\", but a different meaning fails. \
+For a meaning or listening Card, pass an answer that means the same: \"eat\" passes for \"to eat\", but a different Meaning fails. \
 A reading or production answer must match the kana exactly, and romaji fails. \
 \"I don't know\" is a fail. \
-If the learner gave a correct meaning that is not listed, add it to the Item with `update_item` and pass; never pass a wrong answer."
+If the learner gave a correct Meaning that is not listed, add it to the Item with `update_item` and pass; never pass a wrong answer."
     };
 }
 
 const GET_DUE: &str = concat!(
-    "Get the Cards to quiz now: due reviews and Learning Cards, oldest due first, then new Cards in the order their Items were added. \
-Once a Card of an Item is reviewed, its other Cards wait until tomorrow. \
-A new Item starts with its meaning Card, and each deck introduces only a few new Items per day under its cap (see `list_decks`, change it with `set_deck_new_per_day`); when no Cards come back, the learner is done for today. \
-Each Card has its id, direction, its Item (id, kind, deck, tags and fields), its accepted answers and its SRS Stage (new, beginner, adept, seasoned, expert, master). \
+    "Get the Cards to quiz now: reviewed Cards that are due and Learning Cards, oldest due first, then new Cards in the order their Items were added. \
+Once a Card of an Item is reviewed, its Sibling Cards wait until tomorrow. \
+A New Item starts with its meaning Card, and each Deck introduces only a few New Items per day under its Daily New-Item Cap (see `list_decks`, change it with `set_deck_new_per_day`); when no Cards come back, the learner is done for today. \
+Each Card has its id, direction, its Item (id, kind, Deck, Tags and fields), its accepted answers and its SRS Stage (new, beginner, adept, seasoned, expert, master). \
 Directions: \
-meaning shows the written form and asks for a meaning; \
-reading shows the written form and asks for the reading in kana (for a kanji, any on or kun reading passes); \
-production shows a meaning and asks for the reading in kana; \
-listening is for a phrase: play its reading with text-to-speech, do not show its text, and ask what it means; show the text only after the answer; \
+meaning shows the Written Form and asks for a Meaning; \
+reading shows the Written Form and asks for the Reading in kana (for a Kanji, any on or kun Reading passes); \
+production shows a Meaning and asks for the Reading in kana; \
+listening is for a Phrase: play its Reading with text-to-speech, do not show its text, and ask what it means; show the text only after the answer; \
 basic shows the prompt and asks for an answer. \
 The answers are for grading only. \
-Filter by deck or tag for a focused session. `limit` defaults to 10, at most 100. ",
+Filter by Deck or Tag for a focused session. `limit` defaults to 10, at most 100. ",
     quiz_rules!()
 );
 
 const REVIEW: &str = concat!(
     "Record the learner's answer to a Card as pass or fail, and schedule its next review. \
 Returns when the Card is next due, the interval until then, its Item, the accepted answers to show the learner now, \
-and the Card's SRS Stage after this review, e.g. to tell the learner it is now adept. ",
+and the Card's SRS Stage after this Review, e.g. to tell the learner it is now adept. ",
     quiz_rules!()
 );
 
 const GET_STATS: &str = "Show how the learner is doing: Reviews and Retention over the last `days` local days (default 30), \
-Cards in each SRS Stage, Cards due on each of the next 7 local days, per deck, per kind, per direction and in total, \
-and the `struggling` Cards (3 or more Lapses) with their Items. \
+Cards in each SRS Stage, Cards due on each of the next 7 local days, per Deck, per kind, per direction and in total, \
+and the Struggling Cards (3 or more Lapses) in `struggling`, with their Items. \
 Call it when the learner asks about their progress, e.g. \"how am I doing?\". \
 Retention is the share of passed Reviews of Cards past learning. Compare it with the desired retention setting FSRS schedules for: \
 well below it means the Cards are too hard or the target too high, and a few Reviews say little. \
 A kind or direction well below the rest, such as listening or production, is a weak spot to point out. \
-Offer to drill the struggling Cards, or to rewrite their Items with `update_item` (e.g. a clearer meaning). \
-Filter by deck or tag to narrow every count.";
+Offer to drill the Struggling Cards, or to rewrite their Items with `update_item` (e.g. a clearer Meaning). \
+Filter by Deck or Tag to narrow every count.";
 
 /// An Item's kind and the fields that kind needs, tagged by `kind`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -86,7 +86,7 @@ pub enum ItemFields {
     Word {
         /// How it is written, in kanji, kana or both, e.g. "食べる".
         written_form: String,
-        /// How it is read, in kana, e.g. "たべる". May be left out when the written form is all kana.
+        /// How it is read, in kana, e.g. "たべる". May be left out when the Written Form is all kana.
         reading: Option<String>,
         /// What it means in English, at least one, e.g. "to eat".
         meanings: Vec<String>,
@@ -95,7 +95,7 @@ pub enum ItemFields {
     Phrase {
         /// How it is written, e.g. "お疲れ様です".
         written_form: String,
-        /// How it is read, in kana, e.g. "おつかれさまです". May be left out when the written form is all kana.
+        /// How it is read, in kana, e.g. "おつかれさまです". May be left out when the Written Form is all kana.
         reading: Option<String>,
         /// What it means in English, at least one, e.g. "thanks for your work".
         meanings: Vec<String>,
@@ -285,14 +285,16 @@ impl Direction {
 
     // Only `as_str` writes the column.
     pub(crate) fn parse(s: &str) -> Self {
-        match s {
-            "meaning" => Self::Meaning,
-            "reading" => Self::Reading,
-            "production" => Self::Production,
-            "listening" => Self::Listening,
-            "basic" => Self::Basic,
-            _ => panic!("unknown direction {s:?} in the database"),
-        }
+        [
+            Self::Meaning,
+            Self::Reading,
+            Self::Production,
+            Self::Listening,
+            Self::Basic,
+        ]
+        .into_iter()
+        .find(|d| d.as_str() == s)
+        .unwrap_or_else(|| panic!("unknown direction {s:?} in the database"))
     }
 }
 
@@ -300,7 +302,7 @@ impl Direction {
 pub struct NewItem {
     #[serde(flatten)]
     pub fields: ItemFields,
-    /// Optional labels for studying a slice of the deck, e.g. "jlpt-n4".
+    /// Optional Tags for studying a slice of the Deck, e.g. "jlpt-n4".
     #[serde(default)]
     pub tags: Vec<String>,
 }
@@ -342,9 +344,9 @@ pub struct AddItemsResult {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetDueParams {
-    /// Only Cards in this deck.
+    /// Only Cards in this Deck.
     pub deck: Option<String>,
-    /// Only Cards whose Item has this tag.
+    /// Only Cards whose Item has this Tag.
     pub tag: Option<String>,
     /// How many Cards to return, default 10, at most 100.
     pub limit: Option<u32>,
@@ -421,18 +423,18 @@ pub struct ReviewResult {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SetDeckNewPerDayParams {
-    /// Deck name, e.g. "japanese". The deck does not need any Items yet.
+    /// Deck name, e.g. "japanese". The Deck does not need any Items yet.
     pub deck: String,
-    /// New Items per day for this deck, 0 to 1000; 0 pauses New Items. Null clears the deck's own cap so it uses the default.
+    /// New Items per day for this Deck, 0 to 1000; 0 pauses New Items. Null clears the Deck's own cap so it uses the default.
     pub new_per_day: Option<i64>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct DeckCap {
     pub deck: String,
-    /// The Daily New-Item Cap the deck now uses.
+    /// The Daily New-Item Cap the Deck now uses.
     pub new_per_day: i64,
-    /// True if this is the deck's own cap, false if it is the default.
+    /// True if this is the Deck's own cap, false if it is the default.
     pub own: bool,
 }
 
@@ -445,9 +447,9 @@ pub struct DeckSummary {
     pub new_items: i64,
     /// Reviewed Cards due now, not counting New Cards.
     pub due: i64,
-    /// New Items the deck may introduce per day.
+    /// New Items the Deck may introduce per day.
     pub new_per_day: i64,
-    /// True if `new_per_day` is the deck's own cap, false if it is the default.
+    /// True if `new_per_day` is the Deck's own cap, false if it is the default.
     pub own: bool,
 }
 
@@ -460,9 +462,9 @@ pub struct Decks {
 pub struct GetStatsParams {
     /// How many local days back to count, today included. Default 30, at least 1.
     pub days: Option<i64>,
-    /// Only this deck.
+    /// Only this Deck.
     pub deck: Option<String>,
-    /// Only Cards whose Item has this tag.
+    /// Only Cards whose Item has this Tag.
     pub tag: Option<String>,
 }
 
@@ -531,7 +533,7 @@ impl StageCounts {
 
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct StatsResult {
-    /// Per deck with a Card matching the filters.
+    /// Per Deck with a Card matching the filters.
     pub decks: BTreeMap<String, Stats>,
     /// Over every Card matching the filters.
     pub total: Stats,
@@ -555,13 +557,13 @@ pub struct StrugglingCard {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FindItemsParams {
-    /// Text to find in the written form, reading, meanings, or a basic prompt and answers, ignoring case. Omit to list every Item.
+    /// Text to find in the Written Form, Reading, Meanings, or a Basic prompt and answers, ignoring case. Omit to list every Item.
     pub query: Option<String>,
-    /// Only Items in this deck.
+    /// Only Items in this Deck.
     pub deck: Option<String>,
     /// Only Items of this kind: "kanji", "word", "phrase" or "basic".
     pub kind: Option<String>,
-    /// Only Items with this tag.
+    /// Only Items with this Tag.
     pub tag: Option<String>,
     /// How many Items to return, default 20, at most 100.
     pub limit: Option<u32>,
@@ -593,25 +595,25 @@ pub struct FoundItems {
 /// Fields to change. Each one left out keeps its current value. Give only fields the Item's kind has.
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct FieldChanges {
-    /// New written form (kanji, word or phrase).
+    /// New Written Form (Kanji, Word or Phrase).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub written_form: Option<String>,
-    /// New reading in kana (word or phrase).
+    /// New Reading in kana (Word or Phrase).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reading: Option<String>,
-    /// New full list of meanings (kanji, word or phrase).
+    /// New full list of Meanings (Kanji, Word or Phrase).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meanings: Option<Vec<String>>,
-    /// New full list of on readings (kanji).
+    /// New full list of on Readings (Kanji).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_readings: Option<Vec<String>>,
-    /// New full list of kun readings (kanji).
+    /// New full list of kun Readings (Kanji).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kun_readings: Option<Vec<String>>,
-    /// New prompt (basic).
+    /// New prompt (Basic).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
-    /// New full list of accepted answers (basic).
+    /// New full list of accepted answers (Basic).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answers: Option<Vec<String>>,
 }
@@ -622,7 +624,7 @@ pub struct UpdateItemParams {
     pub item_id: i64,
     #[serde(flatten)]
     pub fields: FieldChanges,
-    /// New full list of tags. Omit to keep the current ones.
+    /// New full list of Tags. Omit to keep the current ones.
     pub tags: Option<Vec<String>>,
 }
 
@@ -691,8 +693,8 @@ impl Tools {
         let cards = self
             .store
             .due_cards(
-                p.deck.as_deref().map(str::trim),
-                p.tag.as_deref().map(str::trim),
+                trimmed(&p.deck),
+                trimmed(&p.tag),
                 limit,
                 now,
                 self.day_start(now),
@@ -728,9 +730,9 @@ impl Tools {
     }
 
     #[tool(
-        description = "Set how many New Items a deck may introduce per day, for that deck only; other decks keep the default. \
-0 pauses New Items while due reviews still come. Null clears the deck's own cap so it uses the default again. \
-The deck does not need any Items yet. Takes effect right away, counting the Items already introduced today.",
+        description = "Set a Deck's Daily New-Item Cap, how many New Items it may introduce per day; other Decks keep the default. \
+0 pauses New Items while reviewed Cards still come when due. Null clears the Deck's own cap so it uses the default again. \
+The Deck does not need any Items yet. Takes effect right away, counting the Items already introduced today.",
         annotations(destructive_hint = false)
     )]
     pub async fn set_deck_new_per_day(
@@ -753,9 +755,9 @@ The deck does not need any Items yet. Takes effect right away, counting the Item
     }
 
     #[tool(
-        description = "List every deck with its Item count, how many Items are still new (none of their Cards reviewed), \
-how many reviewed Cards are due now, and its daily cap of New Items (`new_per_day`) with whether it is the deck's own (`own`) or the default. \
-Change a deck's cap with `set_deck_new_per_day`.",
+        description = "List every Deck with its Item count, how many are New Items (none of their Cards reviewed), \
+how many reviewed Cards are due now, and its Daily New-Item Cap (`new_per_day`) with whether it is the Deck's own (`own`) or the default. \
+Change a Deck's cap with `set_deck_new_per_day`.",
         annotations(read_only_hint = true)
     )]
     pub async fn list_decks(&self) -> Result<Json<Decks>, String> {
@@ -787,10 +789,7 @@ Change a deck's cap with `set_deck_new_per_day`.",
                 .and_then(|d| self.local_midnight(d))
                 .unwrap_or(DateTime::<Utc>::MAX_UTC)
         });
-        let (deck, tag) = (
-            p.deck.as_deref().map(str::trim),
-            p.tag.as_deref().map(str::trim),
-        );
+        let (deck, tag) = (trimmed(&p.deck), trimmed(&p.tag));
         let mut stats = self
             .store
             .stats(deck, tag, since, day_ends)
@@ -803,19 +802,27 @@ Change a deck's cap with `set_deck_new_per_day`.",
     }
 
     #[tool(
-        description = "Find Items by text in their written form, reading, meanings, or a basic prompt and answers, ignoring case, to get their ids for `update_item` or `delete_item`. Filter by deck, kind or tag. Returns each Item with its Cards' SRS Stage and next due, oldest Item first.",
+        description = "Find Items by text in their Written Form, Reading, Meanings, or a Basic prompt and answers, ignoring case, to get their ids for `update_item` or `delete_item`. Filter by Deck, kind or Tag. Returns each Item with its Cards' SRS Stage and next due, oldest Item first.",
         annotations(read_only_hint = true)
     )]
     pub async fn find_items(
         &self,
         Parameters(p): Parameters<FindItemsParams>,
     ) -> Result<Json<FoundItems>, String> {
+        let kind = trimmed(&p.kind);
+        if let Some(k) = kind
+            && !["kanji", "word", "phrase", "basic"].contains(&k)
+        {
+            return Err(format!(
+                "unknown kind {k:?}: use \"kanji\", \"word\", \"phrase\" or \"basic\""
+            ));
+        }
         let items = self
             .store
             .find_items(
                 trimmed(&p.query),
                 trimmed(&p.deck),
-                trimmed(&p.kind),
+                kind,
                 trimmed(&p.tag),
                 p.limit.unwrap_or(20).min(100),
             )
@@ -824,9 +831,10 @@ Change a deck's cap with `set_deck_new_per_day`.",
     }
 
     #[tool(
-        description = "Change an Item's fields or tags. Only the fields given change, and every Card keeps its schedule and history. \
-If the change alters which Cards the Item needs (e.g. a kana-only word gains kanji and so a reading Card), the new Card starts as new and a Card no longer needed is deleted with its history. \
-Validated like `add_items`; a change that would duplicate another Item in the deck is refused. Returns the Item with its Cards.",
+        description = "Change an Item's fields or Tags. Only the fields given change, and every Card keeps its schedule and history. \
+A Reading left out on add follows a new all-kana Written Form. \
+If the change alters which Cards the Item needs (e.g. a kana-only Word gains kanji and so a reading Card), the new Card starts as new and a Card no longer needed is deleted with its history. \
+Validated like `add_items`; a change that would duplicate another Item in the Deck is refused. Returns the Item with its Cards.",
         annotations(destructive_hint = false)
     )]
     pub async fn update_item(
@@ -839,6 +847,26 @@ Validated like `add_items`; a change that would duplicate another Item in the de
             .item(id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("unknown item id {id}"))?;
+        // A Reading filled from an all-kana Written Form is filled again from a new all-kana one. Gaining kanji keeps it: it is likely the new form's Reading.
+        if let ItemFields::Word {
+            written_form,
+            reading,
+            ..
+        }
+        | ItemFields::Phrase {
+            written_form,
+            reading,
+            ..
+        } = &mut item.fields
+            && p.fields.reading.is_none()
+            && p.fields
+                .written_form
+                .as_deref()
+                .is_some_and(|f| f.trim().chars().all(is_kana))
+            && reading.as_ref() == Some(written_form)
+        {
+            *reading = None;
+        }
         let kind = item.fields.kind();
         let mut fields = serde_json::to_value(&item.fields).unwrap();
         for (key, value) in serde_json::to_value(p.fields).unwrap().as_object().unwrap() {
@@ -974,14 +1002,18 @@ fn is_kanji(c: char) -> bool {
     matches!(c, '\u{3005}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}')
 }
 
-/// Kana, or also a dot marking okurigana when `dots`, with at least one kana.
-fn is_reading(r: &str, dots: bool) -> bool {
-    r.chars().any(is_kana) && r.chars().all(|c| is_kana(c) || dots && c == '.')
+/// Kana only, or when `dot`, kana with at most one dot between kana marking the okurigana.
+fn is_reading(r: &str, dot: bool) -> bool {
+    let kana = |s: &str| !s.is_empty() && s.chars().all(is_kana);
+    match r.split_once('.') {
+        Some((stem, okurigana)) if dot => kana(stem) && kana(okurigana),
+        _ => kana(r),
+    }
 }
 
-/// Hiragana or katakana, including the long-vowel mark ー.
+/// A hiragana or katakana letter, or the long-vowel mark ー.
 fn is_kana(c: char) -> bool {
-    matches!(c, '\u{3041}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}')
+    matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヺ' | 'ー')
 }
 
 #[tool_handler(name = "fsrs-mcp")]

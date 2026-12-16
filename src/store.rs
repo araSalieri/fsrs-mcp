@@ -2,7 +2,9 @@ use std::{path::Path, sync::Mutex};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
-use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
+use rusqlite::{
+    Connection, OptionalExtension, Row, functions::FunctionFlags, named_params, params,
+};
 
 use crate::tools::{
     AddedItem, CardRef, CardStatus, DeckSummary, Direction, DueCard, Item, ItemCards, NewItem,
@@ -17,6 +19,12 @@ const STATE_REVIEW: i64 = State::Review as i64;
 const STRUGGLING_LAPSES: i64 = 3;
 /// `get_stats` lists at most this many Struggling Cards.
 const STRUGGLING_MAX: i64 = 10;
+/// Matches an Item `i` in Deck `:deck` and with Tag `:tag`, each filter off when null.
+const IN_DECK_WITH_TAG: &str = "(:deck IS NULL OR i.deck = :deck)
+    AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))";
+/// Matches a New Item `i`, with `:new` bound to `STATE_NEW`.
+const IS_NEW_ITEM: &str =
+    "NOT EXISTS (SELECT 1 FROM cards n WHERE n.item_id = i.id AND n.state != :new)";
 
 /// Schema steps, applied in order. `user_version` holds how many have run. Timestamps are UTC unix seconds. FSRS columns default to rs-fsrs's `Card::default()`, and state 0 is `State::New`.
 const MIGRATIONS: &[&str] = &["
@@ -84,6 +92,13 @@ impl Store {
 
     fn init(mut conn: Connection) -> rusqlite::Result<Self> {
         conn.pragma_update(None, "foreign_keys", true)?;
+        // SQLite's own `lower` folds ASCII only.
+        conn.create_scalar_function(
+            "unicode_lower",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| Ok(ctx.get::<String>(0)?.to_lowercase()),
+        )?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         for (i, sql) in (1..).zip(MIGRATIONS).skip(version as usize) {
             let tx = conn.transaction()?;
@@ -185,15 +200,14 @@ impl Store {
         new_per_day: u32,
     ) -> rusqlite::Result<Vec<DeckSummary>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT i.deck, COUNT(*),
-                    SUM(NOT EXISTS (SELECT 1 FROM cards c WHERE c.item_id = i.id AND c.state != :new)),
+        let mut stmt = conn.prepare(&format!(
+            "SELECT i.deck, COUNT(*), SUM({IS_NEW_ITEM}),
                     (SELECT COUNT(*) FROM cards c JOIN items t ON t.id = c.item_id
                      WHERE t.deck = i.deck AND c.state != :new AND c.due <= :now),
                     s.new_per_day
              FROM items i LEFT JOIN deck_settings s ON s.deck = i.deck
-             GROUP BY i.deck ORDER BY i.deck",
-        )?;
+             GROUP BY i.deck ORDER BY i.deck"
+        ))?;
         let args = named_params! { ":now": now.timestamp(), ":new": STATE_NEW };
         stmt.query_map(args, |r| {
             let own: Option<i64> = r.get(4)?;
@@ -220,7 +234,7 @@ impl Store {
         new_per_day: u32,
     ) -> rusqlite::Result<Vec<DueCard>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "WITH introduced AS (
                  SELECT deck, COUNT(*) AS n FROM (
                      SELECT i.deck FROM items i JOIN cards s ON s.item_id = i.id
@@ -230,19 +244,17 @@ impl Store {
              candidates AS (
                  SELECT c.id, c.direction, c.state, c.scheduled_days, c.due,
                         i.id AS item_id, i.deck, i.fields, i.tags, i.created_at,
-                        NOT EXISTS (SELECT 1 FROM cards s
-                                    WHERE s.item_id = i.id AND s.state != :new) AS new_item
+                        {IS_NEW_ITEM} AS new_item
                  FROM cards c JOIN items i ON i.id = c.item_id
-                 WHERE (c.state = :new OR c.due <= :now) AND (:deck IS NULL OR i.deck = :deck)
+                 WHERE (c.state = :new OR c.due <= :now) AND {IN_DECK_WITH_TAG}
                    AND NOT EXISTS (SELECT 1 FROM cards s JOIN reviews r ON r.card_id = s.id
                                    WHERE s.item_id = c.item_id AND s.id != c.id
-                                     AND r.reviewed_at >= :day_start)
-                   AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))),
+                                     AND r.reviewed_at >= :day_start)),
              ranked AS (
                  SELECT *, ROW_NUMBER() OVER (PARTITION BY deck, new_item
                                               ORDER BY created_at, item_id) AS n
                  FROM candidates
-                 WHERE NOT new_item OR direction IN ('meaning', 'basic'))
+                 WHERE NOT new_item OR direction IN (:meaning, :basic))
              SELECT c.id, c.direction, c.item_id, c.deck, c.fields, c.tags, c.state, c.scheduled_days
              FROM ranked c LEFT JOIN introduced t ON t.deck = c.deck
              WHERE NOT c.new_item
@@ -250,8 +262,8 @@ impl Store {
                                    :new_per_day) - COALESCE(t.n, 0)
              ORDER BY c.state = :new, CASE WHEN c.state = :new THEN c.created_at ELSE c.due END,
                       c.item_id, c.id
-             LIMIT :limit",
-        )?;
+             LIMIT :limit"
+        ))?;
         let args = named_params! {
             ":deck": deck,
             ":tag": tag,
@@ -260,6 +272,8 @@ impl Store {
             ":day_start": day_start.timestamp(),
             ":new": STATE_NEW,
             ":new_per_day": new_per_day,
+            ":meaning": Direction::Meaning.as_str(),
+            ":basic": Direction::Basic.as_str(),
         };
         stmt.query_map(args, |r| {
             let direction = Direction::parse(&r.get::<_, String>(1)?);
@@ -351,7 +365,7 @@ impl Store {
     ) -> rusqlite::Result<StatsResult> {
         let conn = self.conn.lock().unwrap();
         // One row per Card, summed below.
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "SELECT i.deck, COALESCE(r.reviews, 0), COALESCE(r.passed, 0),
                     COALESCE(r.past_learning, 0), i.kind, c.direction,
                     c.state, c.scheduled_days, c.due
@@ -361,9 +375,8 @@ impl Store {
                        SUM(state_before = :review) AS past_learning
                 FROM reviews WHERE reviewed_at >= :since GROUP BY card_id
              ) r ON r.card_id = c.id
-             WHERE (:deck IS NULL OR i.deck = :deck)
-               AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))",
-        )?;
+             WHERE {IN_DECK_WITH_TAG}"
+        ))?;
         let args = named_params! {
             ":deck": deck,
             ":tag": tag,
@@ -381,14 +394,14 @@ impl Store {
                 .iter()
                 .position(|end| due < end.timestamp())
                 .filter(|_| fsrs_state != State::New);
-            let counts = (r.get(1)?, r.get(2)?, r.get(3)?);
+            let (reviews, passed, past_learning) = (r.get(1)?, r.get(2)?, r.get(3)?);
             for stats in [
                 &mut s.total,
                 s.decks.entry(r.get(0)?).or_default(),
                 s.kinds.entry(r.get(4)?).or_default(),
                 s.directions.entry(r.get(5)?).or_default(),
             ] {
-                stats.add_card(stage, due_day, counts.0, counts.1, counts.2);
+                stats.add_card(stage, due_day, reviews, passed, past_learning);
             }
         }
         Ok(s)
@@ -401,13 +414,12 @@ impl Store {
         tag: Option<&str>,
     ) -> rusqlite::Result<Vec<StrugglingCard>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "SELECT c.id, c.direction, c.lapses, i.id, i.deck, i.fields, i.tags
              FROM cards c JOIN items i ON i.id = c.item_id
-             WHERE c.lapses >= :min_lapses AND (:deck IS NULL OR i.deck = :deck)
-               AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))
-             ORDER BY c.lapses DESC, c.id LIMIT :max",
-        )?;
+             WHERE c.lapses >= :min_lapses AND {IN_DECK_WITH_TAG}
+             ORDER BY c.lapses DESC, c.id LIMIT :max"
+        ))?;
         let args = named_params! {
             ":deck": deck,
             ":tag": tag,
@@ -478,7 +490,7 @@ impl Store {
         Ok(conn.execute("DELETE FROM items WHERE id = ?1", [id])? > 0)
     }
 
-    /// Items whose text fields contain `query` ignoring ASCII case, optionally only in `deck`, of `kind` and with `tag`, oldest first, each with its Cards.
+    /// Items whose text fields contain `query` ignoring case, optionally only in `deck`, of `kind` and with `tag`, oldest first, each with its Cards.
     pub fn find_items(
         &self,
         query: Option<&str>,
@@ -489,16 +501,15 @@ impl Store {
     ) -> rusqlite::Result<Vec<ItemCards>> {
         let conn = self.conn.lock().unwrap();
         let items = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT i.id, i.deck, i.fields, i.tags FROM items i
-                 WHERE (:deck IS NULL OR i.deck = :deck) AND (:kind IS NULL OR i.kind = :kind)
-                   AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))
+                 WHERE {IN_DECK_WITH_TAG} AND (:kind IS NULL OR i.kind = :kind)
                    AND (:query IS NULL OR EXISTS (
                        SELECT 1 FROM json_tree(i.fields)
                        WHERE type = 'text' AND key IS NOT 'kind'
-                         AND instr(lower(value), lower(:query)) > 0))
-                 ORDER BY i.id LIMIT :limit",
-            )?
+                         AND instr(unicode_lower(value), unicode_lower(:query)) > 0))
+                 ORDER BY i.id LIMIT :limit"
+            ))?
             .query_map(
                 named_params! {
                     ":query": query,
