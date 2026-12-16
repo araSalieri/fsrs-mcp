@@ -41,6 +41,7 @@ async fn a_reviews_schedule_and_stats_survive_reopening_the_database() {
             deck: None,
             kind: None,
             tag: None,
+            suspended: None,
             limit: None,
         })
         .await

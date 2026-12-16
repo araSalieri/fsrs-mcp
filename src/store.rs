@@ -73,6 +73,8 @@ pub const MIGRATIONS: &[&str] = &["
         new_per_day INTEGER NOT NULL CHECK (new_per_day >= 0)
     );
 ", "
+    ALTER TABLE items ADD COLUMN suspended INTEGER NOT NULL DEFAULT 0;
+", "
     -- The rest of the Card's FSRS state before each Review, so it can be undone. Null for Reviews recorded before this step.
     ALTER TABLE reviews ADD COLUMN due_before INTEGER;
     ALTER TABLE reviews ADD COLUMN stability_before REAL;
@@ -232,7 +234,7 @@ impl Store {
         .collect()
     }
 
-    /// Cards to quiz now, optionally only in `deck` and with `tag`: reviewed Cards due at or before `now`, oldest due first, then New Cards in the order their Items were added. Leaves out Cards with a Sibling Card reviewed since `day_start`. A New Item is offered through its meaning (or basic) Card only, and only while its Deck has introduced fewer Items since `day_start` than its cap, its own or `new_per_day`.
+    /// Cards to quiz now, optionally only in `deck` and with `tag`, never of a Suspended Item: reviewed Cards due at or before `now`, oldest due first, then New Cards in the order their Items were added. Leaves out Cards with a Sibling Card reviewed since `day_start`. A New Item is offered through its meaning (or basic) Card only, and only while its Deck has introduced fewer Items since `day_start` than its cap, its own or `new_per_day`.
     pub fn due_cards(
         &self,
         deck: Option<&str>,
@@ -255,7 +257,7 @@ impl Store {
                         i.id AS item_id, i.deck, i.fields, i.tags, i.created_at,
                         {IS_NEW_ITEM} AS new_item
                  FROM cards c JOIN items i ON i.id = c.item_id
-                 WHERE (c.state = :new OR c.due <= :now) AND {IN_DECK_WITH_TAG}
+                 WHERE (c.state = :new OR c.due <= :now) AND NOT i.suspended AND {IN_DECK_WITH_TAG}
                    AND NOT EXISTS (SELECT 1 FROM cards s JOIN reviews r ON r.card_id = s.id
                                    WHERE s.item_id = c.item_id AND s.id != c.id
                                      AND r.reviewed_at >= :day_start)),
@@ -514,17 +516,24 @@ impl Store {
             .optional()
     }
 
-    /// Saves an already validated `item`'s fields and tags, adds the Cards its fields now need as New and deletes those they no longer need with their Reviews, all or nothing.
-    pub fn update_item(&self, item: Item, now: DateTime<Utc>) -> rusqlite::Result<ItemCards> {
+    /// Saves an already validated `item`'s fields and tags, and `suspended` unless None, adds the Cards its fields now need as New and deletes those they no longer need with their Reviews, all or nothing.
+    pub fn update_item(
+        &self,
+        item: Item,
+        suspended: Option<bool>,
+        now: DateTime<Utc>,
+    ) -> rusqlite::Result<ItemCards> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute(
-            "UPDATE items SET written_form = ?2, fields = ?3, tags = ?4 WHERE id = ?1",
+            "UPDATE items SET written_form = ?2, fields = ?3, tags = ?4,
+                suspended = COALESCE(?5, suspended) WHERE id = ?1",
             params![
                 item.id,
                 item.fields.written_form(),
                 serde_json::to_string(&item.fields).unwrap(),
-                serde_json::to_string(&item.tags).unwrap()
+                serde_json::to_string(&item.tags).unwrap(),
+                suspended
             ],
         )?;
         let directions: Vec<_> = item
@@ -555,13 +564,14 @@ impl Store {
         Ok(conn.execute("DELETE FROM items WHERE id = ?1", [id])? > 0)
     }
 
-    /// Items whose text fields contain `query` ignoring case, optionally only in `deck`, of `kind` and with `tag`, oldest first, each with its Cards.
+    /// Items whose text fields contain `query` ignoring case, optionally only in `deck`, of `kind`, with `tag` and `suspended` or not, oldest first, each with its Cards.
     pub fn find_items(
         &self,
         query: Option<&str>,
         deck: Option<&str>,
         kind: Option<&str>,
         tag: Option<&str>,
+        suspended: Option<bool>,
         limit: u32,
     ) -> rusqlite::Result<Vec<ItemCards>> {
         let conn = self.conn.lock().unwrap();
@@ -569,6 +579,7 @@ impl Store {
             .prepare(&format!(
                 "SELECT i.id, i.deck, i.fields, i.tags FROM items i
                  WHERE {IN_DECK_WITH_TAG} AND (:kind IS NULL OR i.kind = :kind)
+                   AND (:suspended IS NULL OR i.suspended = :suspended)
                    AND (:query IS NULL OR EXISTS (
                        SELECT 1 FROM json_tree(i.fields)
                        WHERE type = 'text' AND key IS NOT 'kind'
@@ -581,6 +592,7 @@ impl Store {
                     ":deck": deck,
                     ":kind": kind,
                     ":tag": tag,
+                    ":suspended": suspended,
                     ":limit": limit,
                 },
                 |r| item(r, 0),
@@ -590,8 +602,13 @@ impl Store {
     }
 }
 
-/// `item` with each of its Cards, in the order they were made.
+/// `item` with whether it is suspended and each of its Cards, in the order they were made.
 fn item_cards(conn: &Connection, item: Item) -> rusqlite::Result<ItemCards> {
+    let suspended = conn.query_row(
+        "SELECT suspended FROM items WHERE id = ?1",
+        [item.id],
+        |r| r.get(0),
+    )?;
     let cards = conn
         .prepare("SELECT id, direction, state, scheduled_days, due FROM cards WHERE item_id = ?1 ORDER BY id")?
         .query_map([item.id], |r| {
@@ -605,7 +622,11 @@ fn item_cards(conn: &Connection, item: Item) -> rusqlite::Result<ItemCards> {
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
-    Ok(ItemCards { item, cards })
+    Ok(ItemCards {
+        item,
+        suspended,
+        cards,
+    })
 }
 
 /// Writes rs-fsrs Card `card`'s state to Card `id`.

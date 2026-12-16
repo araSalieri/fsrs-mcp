@@ -156,6 +156,7 @@ async fn card_status(h: &Harness) -> (fsrs_mcp::tools::Stage, Option<String>) {
             deck: None,
             kind: None,
             tag: None,
+            suspended: None,
             limit: None,
         })
         .await
