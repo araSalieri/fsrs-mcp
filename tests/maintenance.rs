@@ -235,3 +235,87 @@ async fn an_update_changes_only_the_given_fields_and_keeps_every_cards_schedule(
     assert_eq!(edited.interval, untouched.interval);
     assert_eq!(edited.answers, ["to eat", "to have a meal"]);
 }
+
+#[tokio::test]
+async fn a_kana_only_word_that_gains_kanji_gets_a_new_reading_card() {
+    let h = Harness::new();
+    let added = h
+        .add_items("japanese", vec![word("たべる", "", &["to eat"])])
+        .await
+        .unwrap();
+    let meaning = added[0].cards[0].id;
+    h.review(meaning, true).await.unwrap();
+
+    let updated = h
+        .update_item(change(
+            added[0].item.id,
+            FieldChanges {
+                written_form: Some("食べる".into()),
+                ..Default::default()
+            },
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        updated.item.fields,
+        ItemFields::Word {
+            written_form: "食べる".into(),
+            reading: Some("たべる".into()),
+            meanings: strings(&["to eat"]),
+        }
+    );
+    assert_eq!(updated.cards[0].id, meaning);
+    let mut got = stages(&updated);
+    got.sort_by_key(|(d, _)| *d as u8);
+    assert_eq!(
+        got,
+        [
+            (Meaning, Stage::Beginner),
+            (Reading, Stage::New),
+            (Production, Stage::New)
+        ]
+    );
+    let reading = updated
+        .cards
+        .iter()
+        .find(|c| c.direction == Reading)
+        .unwrap();
+    assert!(!added[0].cards.iter().any(|c| c.id == reading.id));
+    assert_eq!(
+        h.review(reading.id, true).await.unwrap().answers,
+        ["たべる"]
+    );
+}
+
+#[tokio::test]
+async fn a_word_that_loses_its_kanji_loses_its_reading_card() {
+    let h = Harness::new();
+    let added = h
+        .add_items("japanese", vec![word("食べる", "たべる", &["to eat"])])
+        .await
+        .unwrap();
+    let reading = added[0].cards[1].id;
+    h.review(reading, true).await.unwrap();
+
+    let updated = h
+        .update_item(change(
+            added[0].item.id,
+            FieldChanges {
+                written_form: Some("たべる".into()),
+                ..Default::default()
+            },
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        stages(&updated),
+        [(Meaning, Stage::New), (Production, Stage::New)]
+    );
+    let err = h.review(reading, true).await.unwrap_err();
+    assert!(err.contains(&reading.to_string()), "{err}");
+    h.advance(Duration::days(1));
+    let due = h.get_due(None, None).await.unwrap();
+    assert!(due.iter().all(|c| c.id != reading));
+}
