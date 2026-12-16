@@ -1,0 +1,137 @@
+// Shared by every test binary; each one uses a different part of it.
+#![allow(dead_code)]
+
+use std::sync::{Arc, Mutex};
+
+use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono_tz::Tz;
+use fsrs_mcp::{
+    config::Config,
+    store::Store,
+    tools::{
+        AddItemsParams, AddedItem, Direction, DueCard, GetDueParams, ItemFields, NewItem, Tools,
+    },
+};
+use rmcp::{Json, handler::server::wrapper::Parameters};
+
+/// Tools over an in-memory store, with a clock the test controls.
+pub struct Harness {
+    pub tools: Tools,
+    now: Arc<Mutex<DateTime<Utc>>>,
+}
+
+impl Harness {
+    pub fn new() -> Self {
+        Self::with_store(Store::open_in_memory().unwrap())
+    }
+
+    pub fn with_store(store: Store) -> Self {
+        Self::with(store, config())
+    }
+
+    pub fn with(store: Store, config: Config) -> Self {
+        let now = Arc::new(Mutex::new(
+            Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap(),
+        ));
+        let clock = now.clone();
+        let tools = Tools::new(store, Arc::new(move || *clock.lock().unwrap()), config);
+        Self { tools, now }
+    }
+
+    pub fn now(&self) -> DateTime<Utc> {
+        *self.now.lock().unwrap()
+    }
+
+    pub fn advance(&self, by: Duration) {
+        *self.now.lock().unwrap() += by;
+    }
+
+    pub async fn add_items(
+        &self,
+        deck: &str,
+        items: Vec<NewItem>,
+    ) -> Result<Vec<AddedItem>, String> {
+        let params = AddItemsParams {
+            deck: deck.into(),
+            items,
+        };
+        self.tools
+            .add_items(Parameters(params))
+            .await
+            .map(|Json(r)| r.items)
+    }
+
+    pub async fn get_due(
+        &self,
+        deck: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Vec<DueCard>, String> {
+        let params = GetDueParams {
+            deck: deck.map(Into::into),
+            limit,
+        };
+        self.tools
+            .get_due(Parameters(params))
+            .await
+            .map(|Json(r)| r.cards)
+    }
+}
+
+/// The defaults `Config::from_env` would give, with a test token.
+pub fn config() -> Config {
+    Config {
+        token: "test".into(),
+        desired_retention: 0.9,
+        new_per_day: 20,
+        tz: Tz::UTC,
+        db_path: ":memory:".into(),
+        listen_addr: "127.0.0.1:0".into(),
+    }
+}
+
+/// A database file path in the temp dir, unique per name and process. Its files are removed on creation and on drop, even if the test panics.
+pub struct TempDb(pub std::path::PathBuf);
+
+impl TempDb {
+    pub fn new(name: &str) -> Self {
+        let db =
+            Self(std::env::temp_dir().join(format!("fsrs-mcp-{name}-{}.db", std::process::id())));
+        db.remove();
+        db
+    }
+
+    fn remove(&self) {
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", self.0.display()));
+        }
+    }
+}
+
+impl Drop for TempDb {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+/// A Word Item with no Tags. An empty `reading` leaves it out.
+pub fn word(written_form: &str, reading: &str, meanings: &[&str]) -> NewItem {
+    NewItem {
+        fields: ItemFields::Word {
+            written_form: written_form.into(),
+            reading: (!reading.is_empty()).then(|| reading.into()),
+            meanings: strings(meanings),
+        },
+        tags: vec![],
+    }
+}
+
+pub fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// Each due Card as its Item's Written Form and its direction.
+pub fn cards(due: &[DueCard]) -> Vec<(&str, Direction)> {
+    due.iter()
+        .map(|c| (c.item.fields.written_form(), c.direction))
+        .collect()
+}
