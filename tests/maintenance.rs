@@ -157,6 +157,14 @@ async fn find_filters_by_deck_kind_and_tag_and_respects_the_limit() {
         .unwrap();
     assert_eq!(found[0].item.fields.kind(), "kanji");
     assert_eq!(found.len(), 1);
+    let err = h
+        .find_items(FindItemsParams {
+            kind: Some("kanjii".into()),
+            ..all()
+        })
+        .await
+        .unwrap_err();
+    assert!(err.contains("unknown kind \"kanjii\""), "{err}");
     let found = h
         .find_items(FindItemsParams {
             tag: Some("n5".into()),

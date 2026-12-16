@@ -807,12 +807,20 @@ Change a deck's cap with `set_deck_new_per_day`.",
         &self,
         Parameters(p): Parameters<FindItemsParams>,
     ) -> Result<Json<FoundItems>, String> {
+        let kind = trimmed(&p.kind);
+        if let Some(k) = kind
+            && !["kanji", "word", "phrase", "basic"].contains(&k)
+        {
+            return Err(format!(
+                "unknown kind {k:?}: use \"kanji\", \"word\", \"phrase\" or \"basic\""
+            ));
+        }
         let items = self
             .store
             .find_items(
                 trimmed(&p.query),
                 trimmed(&p.deck),
-                trimmed(&p.kind),
+                kind,
                 trimmed(&p.tag),
                 p.limit.unwrap_or(20).min(100),
             )
