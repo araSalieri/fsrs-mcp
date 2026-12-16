@@ -20,7 +20,8 @@ const ADD_ITEMS: &str = "Add Items to learn to a Deck (the Deck is created if ne
 \"word\": its `written_form` (e.g. \"食べる\"), its `reading` (e.g. \"たべる\", may be left out when the Written Form is all kana) and its `meanings`; gets meaning, reading and recall Cards, without the reading Card when written only in kana. \
 \"phrase\": a set expression or sentence, with `written_form` (e.g. \"お疲れ様です\"), `reading` and `meanings` as for a Word; gets meaning, recall and listening Cards. \
 \"basic\": anything not Japanese, a `prompt` and its accepted `answers`; gets one Card. \
-An Item with the same Deck, kind and Written Form (or prompt) as an existing one is refused. \
+\"concept\": a `question` to answer in your own words (e.g. \"How does a TCP handshake work?\") and the `key_points` an answer must cover (e.g. \"SYN from client\"); gets one concept Card. \
+An Item with the same Deck, kind and Written Form (or prompt, or question) as an existing one is refused. \
 If any Item is invalid nothing is added and the error names the Item. Returns each Item with its id and Cards.";
 
 // A macro, not a const, so `concat!` can put the rules into both quiz tools.
@@ -30,6 +31,7 @@ macro_rules! quiz_rules {
 You grade: pass or fail, then call `review`. \
 For a meaning or listening Card, pass an answer that means the same: \"eat\" passes for \"to eat\", but a different Meaning fails. \
 A reading or recall answer must match the kana exactly, and romaji fails. \
+A concept answer passes only if it covers every Key Point, in any wording, and says nothing wrong; after grading, show any Key Point it missed and any wrong statement. Never add or change Key Points during a quiz. \
 \"I don't know\" is a fail. \
 If the learner gave a correct Meaning that is not listed, add it to the Item with `update_item` and pass; never pass a wrong answer."
     };
@@ -45,7 +47,8 @@ meaning shows the Written Form and asks for a Meaning; \
 reading shows the Written Form and asks for the Reading in kana (for a Kanji, any on or kun Reading passes); \
 recall shows a Meaning and asks for the Reading in kana; \
 listening is for a Phrase: play its Reading with text-to-speech, do not show its text, and ask what it means; show the text only after the answer; \
-basic shows the prompt and asks for an answer. \
+basic shows the prompt and asks for an answer; \
+concept shows the question and asks for an answer in the learner's own words. \
 The answers are for grading only. \
 Filter by Deck or Tag for a focused session. `limit` defaults to 10, at most 100. ",
     quiz_rules!()
@@ -111,6 +114,13 @@ pub enum ItemFields {
         /// What passes, at least one, e.g. "Paris".
         answers: Vec<String>,
     },
+    /// A question to answer in your own words, with the Key Points an answer must cover.
+    Concept {
+        /// The question to show, e.g. "How does a TCP handshake work?".
+        question: String,
+        /// What an answer must cover, at least one, e.g. "SYN from client".
+        key_points: Vec<String>,
+    },
 }
 
 impl ItemFields {
@@ -121,10 +131,11 @@ impl ItemFields {
             Self::Word { .. } => "word",
             Self::Phrase { .. } => "phrase",
             Self::Basic { .. } => "basic",
+            Self::Concept { .. } => "concept",
         }
     }
 
-    /// The Written Form, or a Basic Item's prompt.
+    /// The Written Form, a Basic Item's prompt or a Concept's question.
     pub fn written_form(&self) -> &str {
         match self {
             Self::Kanji { written_form, .. }
@@ -132,6 +143,10 @@ impl ItemFields {
             | Self::Phrase { written_form, .. }
             | Self::Basic {
                 prompt: written_form,
+                ..
+            }
+            | Self::Concept {
+                question: written_form,
                 ..
             } => written_form,
         }
@@ -149,6 +164,7 @@ impl ItemFields {
                 vec![Direction::Meaning, Direction::Recall, Direction::Listening]
             }
             Self::Basic { .. } => vec![Direction::Basic],
+            Self::Concept { .. } => vec![Direction::Concept],
         }
     }
 
@@ -162,6 +178,7 @@ impl ItemFields {
                 Direction::Meaning | Direction::Listening,
             ) => meanings.clone(),
             (Self::Basic { answers, .. }, _) => answers.clone(),
+            (Self::Concept { key_points, .. }, _) => key_points.clone(),
             (
                 Self::Kanji {
                     on_readings,
@@ -250,6 +267,19 @@ impl ItemFields {
                     "needs at least one answer, and no answer may be empty",
                 )
             }
+            Self::Concept {
+                question,
+                key_points,
+            } => {
+                trim(question);
+                if question.is_empty() {
+                    return Err("question must not be empty");
+                }
+                clean_all(
+                    key_points,
+                    "needs at least one key point, and no key point may be empty",
+                )
+            }
         }
     }
 }
@@ -268,6 +298,8 @@ pub enum Direction {
     Listening,
     /// Show a Basic Item's prompt, ask for an answer.
     Basic,
+    /// Show a Concept's question, ask for an answer covering its Key Points.
+    Concept,
 }
 
 impl Direction {
@@ -278,6 +310,7 @@ impl Direction {
             Self::Recall => "recall",
             Self::Listening => "listening",
             Self::Basic => "basic",
+            Self::Concept => "concept",
         }
     }
 
@@ -289,6 +322,7 @@ impl Direction {
             Self::Recall,
             Self::Listening,
             Self::Basic,
+            Self::Concept,
         ]
         .into_iter()
         .find(|d| d.as_str() == s)
@@ -577,11 +611,11 @@ pub struct StrugglingCard {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct FindItemsParams {
-    /// Text to find in the Written Form, Reading, Meanings, or a Basic prompt and answers, ignoring case. Omit to list every Item.
+    /// Text to find in the Written Form, Reading, Meanings, or a Basic prompt and answers, or a Concept's question and Key Points, ignoring case. Omit to list every Item.
     pub query: Option<String>,
     /// Only Items in this Deck.
     pub deck: Option<String>,
-    /// Only Items of this kind: "kanji", "word", "phrase" or "basic".
+    /// Only Items of this kind: "kanji", "word", "phrase", "basic" or "concept".
     pub kind: Option<String>,
     /// Only Items with this Tag.
     pub tag: Option<String>,
@@ -640,6 +674,12 @@ pub struct FieldChanges {
     /// New full list of accepted answers (Basic).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answers: Option<Vec<String>>,
+    /// New question (Concept).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    /// New full list of Key Points (Concept).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_points: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -858,7 +898,7 @@ Change a Deck's cap with `set_deck_new_per_day`.",
     }
 
     #[tool(
-        description = "Find Items by text in their Written Form, Reading, Meanings, or a Basic prompt and answers, ignoring case, to get their ids for `update_item` or `delete_item`. Filter by Deck, kind, Tag or whether it is suspended. Returns each Item with whether it is suspended and its Cards' SRS Stage and next due, oldest Item first.",
+        description = "Find Items by text in their Written Form, Reading, Meanings, or a Basic prompt and answers, or a Concept's question and Key Points, ignoring case, to get their ids for `update_item` or `delete_item`. Filter by Deck, kind, Tag or whether it is suspended. Returns each Item with whether it is suspended and its Cards' SRS Stage and next due, oldest Item first.",
         annotations(read_only_hint = true)
     )]
     pub async fn find_items(
@@ -867,10 +907,10 @@ Change a Deck's cap with `set_deck_new_per_day`.",
     ) -> Result<Json<FoundItems>, String> {
         let kind = trimmed(&p.kind);
         if let Some(k) = kind
-            && !["kanji", "word", "phrase", "basic"].contains(&k)
+            && !["kanji", "word", "phrase", "basic", "concept"].contains(&k)
         {
             return Err(format!(
-                "unknown kind {k:?}: use \"kanji\", \"word\", \"phrase\" or \"basic\""
+                "unknown kind {k:?}: use \"kanji\", \"word\", \"phrase\", \"basic\" or \"concept\""
             ));
         }
         let items = self
