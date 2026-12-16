@@ -57,9 +57,15 @@ async fn find_matches_any_text_field_ignoring_case() {
     )
     .await
     .unwrap();
-    h.add_items("trivia", vec![basic("Capital of France?", &["Paris"])])
-        .await
-        .unwrap();
+    h.add_items(
+        "trivia",
+        vec![
+            basic("Capital of France?", &["Paris"]),
+            basic("German for anger?", &["Ärger"]),
+        ],
+    )
+    .await
+    .unwrap();
 
     for (q, expected) in [
         ("食べ", vec!["食べる"]),
@@ -70,6 +76,7 @@ async fn find_matches_any_text_field_ignoring_case() {
         ("MOUNT", vec!["山"]),
         ("capital", vec!["Capital of France?"]),
         ("paris", vec!["Capital of France?"]),
+        ("äRGER", vec!["German for anger?"]),
         ("word", vec![]),
     ] {
         assert_eq!(

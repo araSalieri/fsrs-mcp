@@ -2,7 +2,9 @@ use std::{path::Path, sync::Mutex};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use rs_fsrs::{Card as FsrsCard, FSRS, Rating, State};
-use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
+use rusqlite::{
+    Connection, OptionalExtension, Row, functions::FunctionFlags, named_params, params,
+};
 
 use crate::tools::{
     AddedItem, CardRef, CardStatus, DeckSummary, Direction, DueCard, Item, ItemCards, NewItem,
@@ -84,6 +86,13 @@ impl Store {
 
     fn init(mut conn: Connection) -> rusqlite::Result<Self> {
         conn.pragma_update(None, "foreign_keys", true)?;
+        // SQLite's own `lower` folds ASCII only.
+        conn.create_scalar_function(
+            "unicode_lower",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| Ok(ctx.get::<String>(0)?.to_lowercase()),
+        )?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         for (i, sql) in (1..).zip(MIGRATIONS).skip(version as usize) {
             let tx = conn.transaction()?;
@@ -478,7 +487,7 @@ impl Store {
         Ok(conn.execute("DELETE FROM items WHERE id = ?1", [id])? > 0)
     }
 
-    /// Items whose text fields contain `query` ignoring ASCII case, optionally only in `deck`, of `kind` and with `tag`, oldest first, each with its Cards.
+    /// Items whose text fields contain `query` ignoring case, optionally only in `deck`, of `kind` and with `tag`, oldest first, each with its Cards.
     pub fn find_items(
         &self,
         query: Option<&str>,
@@ -496,7 +505,7 @@ impl Store {
                    AND (:query IS NULL OR EXISTS (
                        SELECT 1 FROM json_tree(i.fields)
                        WHERE type = 'text' AND key IS NOT 'kind'
-                         AND instr(lower(value), lower(:query)) > 0))
+                         AND instr(unicode_lower(value), unicode_lower(:query)) > 0))
                  ORDER BY i.id LIMIT :limit",
             )?
             .query_map(
