@@ -285,14 +285,16 @@ impl Direction {
 
     // Only `as_str` writes the column.
     pub(crate) fn parse(s: &str) -> Self {
-        match s {
-            "meaning" => Self::Meaning,
-            "reading" => Self::Reading,
-            "production" => Self::Production,
-            "listening" => Self::Listening,
-            "basic" => Self::Basic,
-            _ => panic!("unknown direction {s:?} in the database"),
-        }
+        [
+            Self::Meaning,
+            Self::Reading,
+            Self::Production,
+            Self::Listening,
+            Self::Basic,
+        ]
+        .into_iter()
+        .find(|d| d.as_str() == s)
+        .unwrap_or_else(|| panic!("unknown direction {s:?} in the database"))
     }
 }
 

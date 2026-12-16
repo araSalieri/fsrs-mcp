@@ -254,7 +254,7 @@ impl Store {
                  SELECT *, ROW_NUMBER() OVER (PARTITION BY deck, new_item
                                               ORDER BY created_at, item_id) AS n
                  FROM candidates
-                 WHERE NOT new_item OR direction IN ('meaning', 'basic'))
+                 WHERE NOT new_item OR direction IN (:meaning, :basic))
              SELECT c.id, c.direction, c.item_id, c.deck, c.fields, c.tags, c.state, c.scheduled_days
              FROM ranked c LEFT JOIN introduced t ON t.deck = c.deck
              WHERE NOT c.new_item
@@ -272,6 +272,8 @@ impl Store {
             ":day_start": day_start.timestamp(),
             ":new": STATE_NEW,
             ":new_per_day": new_per_day,
+            ":meaning": Direction::Meaning.as_str(),
+            ":basic": Direction::Basic.as_str(),
         };
         stmt.query_map(args, |r| {
             let direction = Direction::parse(&r.get::<_, String>(1)?);
