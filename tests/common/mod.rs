@@ -9,9 +9,9 @@ use fsrs_mcp::{
     config::Config,
     store::Store,
     tools::{
-        AddItemsParams, AddedItem, DeleteItemParams, Direction, DueCard, FindItemsParams,
-        GetDueParams, GetStatsParams, ItemCards, ItemFields, NewItem, ReviewParams, ReviewResult,
-        StatsResult, Tools, UpdateItemParams,
+        AddItemsParams, AddedItem, DeckCap, DeckSummary, DeleteItemParams, Direction, DueCard,
+        FindItemsParams, GetDueParams, GetStatsParams, ItemCards, ItemFields, NewItem,
+        ReviewParams, ReviewResult, SetDeckNewPerDayParams, StatsResult, Tools, UpdateItemParams,
     },
 };
 use rmcp::{Json, handler::server::wrapper::Parameters};
@@ -102,6 +102,21 @@ impl Harness {
             .map(|Json(r)| r)
     }
 
+    pub async fn set_deck_new_per_day(
+        &self,
+        deck: &str,
+        new_per_day: Option<i64>,
+    ) -> Result<DeckCap, String> {
+        let params = SetDeckNewPerDayParams {
+            deck: deck.into(),
+            new_per_day,
+        };
+        self.tools
+            .set_deck_new_per_day(Parameters(params))
+            .await
+            .map(|Json(r)| r)
+    }
+
     pub async fn get_stats(
         &self,
         days: Option<i64>,
@@ -117,6 +132,16 @@ impl Harness {
             .get_stats(Parameters(params))
             .await
             .map(|Json(r)| r)
+    }
+
+    pub async fn list_decks(&self) -> Result<Vec<DeckSummary>, String> {
+        self.tools.list_decks().await.map(|Json(r)| r.decks)
+    }
+
+    /// Passes an Item's first Card and moves a day on, so its other Cards come.
+    pub async fn introduce(&self, item: &AddedItem) {
+        self.review(item.cards[0].id, true).await.unwrap();
+        self.advance(Duration::days(1));
     }
 
     /// Moves the clock to when a reviewed Card is next due.

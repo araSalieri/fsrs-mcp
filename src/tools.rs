@@ -35,6 +35,7 @@ If the learner gave a correct meaning that is not listed, add it to the Item wit
 const GET_DUE: &str = concat!(
     "Get the Cards to quiz now: due reviews and Learning Cards, oldest due first, then new Cards in the order their Items were added. \
 Once a Card of an Item is reviewed, its other Cards wait until tomorrow. \
+A new Item starts with its meaning Card, and each deck introduces only a few new Items per day under its cap (see `list_decks`, change it with `set_deck_new_per_day`); when no Cards come back, the learner is done for today. \
 Each Card has its id, direction, its Item (id, kind, deck, tags and fields), its accepted answers and its SRS Stage (new, beginner, adept, seasoned, expert, master). \
 Directions: \
 meaning shows the written form and asks for a meaning; \
@@ -419,6 +420,43 @@ pub struct ReviewResult {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetDeckNewPerDayParams {
+    /// Deck name, e.g. "japanese". The deck does not need any Items yet.
+    pub deck: String,
+    /// New Items per day for this deck, 0 to 1000; 0 pauses New Items. Null clears the deck's own cap so it uses the default.
+    pub new_per_day: Option<i64>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DeckCap {
+    pub deck: String,
+    /// The Daily New-Item Cap the deck now uses.
+    pub new_per_day: i64,
+    /// True if this is the deck's own cap, false if it is the default.
+    pub own: bool,
+}
+
+/// A Deck with its counts and Daily New-Item Cap.
+#[derive(Debug, PartialEq, Serialize, JsonSchema)]
+pub struct DeckSummary {
+    pub deck: String,
+    pub items: i64,
+    /// Items none of whose Cards has been reviewed.
+    pub new_items: i64,
+    /// Reviewed Cards due now, not counting New Cards.
+    pub due: i64,
+    /// New Items the deck may introduce per day.
+    pub new_per_day: i64,
+    /// True if `new_per_day` is the deck's own cap, false if it is the default.
+    pub own: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Decks {
+    pub decks: Vec<DeckSummary>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetStatsParams {
     /// How many local days back to count, today included. Default 30, at least 1.
     pub days: Option<i64>,
@@ -658,6 +696,7 @@ impl Tools {
                 limit,
                 now,
                 self.day_start(now),
+                self.config.new_per_day,
             )
             .map_err(|e| e.to_string())?;
         Ok(Json(DueCards { cards }))
@@ -686,6 +725,45 @@ impl Tools {
             item,
             stage: Stage::of(card.state, card.scheduled_days),
         }))
+    }
+
+    #[tool(
+        description = "Set how many New Items a deck may introduce per day, for that deck only; other decks keep the default. \
+0 pauses New Items while due reviews still come. Null clears the deck's own cap so it uses the default again. \
+The deck does not need any Items yet. Takes effect right away, counting the Items already introduced today.",
+        annotations(destructive_hint = false)
+    )]
+    pub async fn set_deck_new_per_day(
+        &self,
+        Parameters(mut p): Parameters<SetDeckNewPerDayParams>,
+    ) -> Result<Json<DeckCap>, String> {
+        clean_deck(&mut p.deck)?;
+        if p.new_per_day.is_some_and(|n| !(0..=1000).contains(&n)) {
+            return Err("new_per_day must be between 0 and 1000, or null".into());
+        }
+        let cap = p.new_per_day.map(|n| n as u32);
+        self.store
+            .set_deck_new_per_day(&p.deck, cap)
+            .map_err(|e| e.to_string())?;
+        Ok(Json(DeckCap {
+            deck: p.deck,
+            new_per_day: cap.unwrap_or(self.config.new_per_day).into(),
+            own: cap.is_some(),
+        }))
+    }
+
+    #[tool(
+        description = "List every deck with its Item count, how many Items are still new (none of their Cards reviewed), \
+how many reviewed Cards are due now, and its daily cap of New Items (`new_per_day`) with whether it is the deck's own (`own`) or the default. \
+Change a deck's cap with `set_deck_new_per_day`.",
+        annotations(read_only_hint = true)
+    )]
+    pub async fn list_decks(&self) -> Result<Json<Decks>, String> {
+        let decks = self
+            .store
+            .list_decks((self.clock)(), self.config.new_per_day)
+            .map_err(|e| e.to_string())?;
+        Ok(Json(Decks { decks }))
     }
 
     #[tool(description = GET_STATS, annotations(read_only_hint = true))]
