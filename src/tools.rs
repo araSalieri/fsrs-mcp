@@ -20,7 +20,8 @@ const ADD_ITEMS: &str = "Add Items to learn to a Deck (the Deck is created if ne
 \"word\": its `written_form` (e.g. \"食べる\"), its `reading` (e.g. \"たべる\", may be left out when the Written Form is all kana) and its `meanings`; gets meaning, reading and recall Cards, without the reading Card when written only in kana. \
 \"phrase\": a set expression or sentence, with `written_form` (e.g. \"お疲れ様です\"), `reading` and `meanings` as for a Word; gets meaning, recall and listening Cards. \
 \"basic\": anything not Japanese, a `prompt` and its accepted `answers`; gets one Card. \
-An Item with the same Deck, kind and Written Form (or prompt) as an existing one is refused. \
+\"term\": a word or name from a field of study, its `term` (e.g. \"idempotent\") and its `meanings`; gets meaning and recall Cards. \
+An Item with the same Deck, kind and Written Form (or prompt, or term) as an existing one is refused. \
 If any Item is invalid nothing is added and the error names the Item. Returns each Item with its id and Cards.";
 
 // A macro, not a const, so `concat!` can put the rules into both quiz tools.
@@ -29,7 +30,8 @@ macro_rules! quiz_rules {
         "Quiz rules: ask one Card at a time and never show the answers before the learner answers. \
 You grade: pass or fail, then call `review`. \
 For a meaning or listening Card, pass an answer that means the same: \"eat\" passes for \"to eat\", but a different Meaning fails. \
-A reading or recall answer must match the kana exactly, and romaji fails. \
+A reading answer, or a recall answer for a Word or Phrase, must match the kana exactly, and romaji fails. \
+On a Term's recall Card the term passes ignoring case, and so does its common abbreviation or expansion (\"TCP\" for \"Transmission Control Protocol\"); a different term that also fits fails, and tell the learner it is close. \
 \"I don't know\" is a fail. \
 If the learner gave a correct Meaning that is not listed, add it to the Item with `update_item` and pass; never pass a wrong answer."
     };
@@ -41,9 +43,9 @@ Once a Card of an Item is reviewed, its Sibling Cards wait until tomorrow. \
 A New Item starts with its meaning Card, and each Deck introduces only a few New Items per day under its Daily New-Item Cap (see `list_decks`, change it with `set_deck_new_per_day`); when no Cards come back, the learner is done for today. \
 Each Card has its id, direction, its Item (id, kind, Deck, Tags and fields), its accepted answers and its SRS Stage (new, beginner, adept, seasoned, expert, master). \
 Directions: \
-meaning shows the Written Form and asks for a Meaning; \
+meaning shows the Written Form (or a Term's term) and asks for a Meaning; \
 reading shows the Written Form and asks for the Reading in kana (for a Kanji, any on or kun Reading passes); \
-recall shows a Meaning and asks for the Reading in kana; \
+recall shows a Meaning and asks for the Reading in kana (for a Term, the term); \
 listening is for a Phrase: play its Reading with text-to-speech, do not show its text, and ask what it means; show the text only after the answer; \
 basic shows the prompt and asks for an answer. \
 The answers are for grading only. \
@@ -111,6 +113,13 @@ pub enum ItemFields {
         /// What passes, at least one, e.g. "Paris".
         answers: Vec<String>,
     },
+    /// A word or name from a field of study, e.g. "idempotent".
+    Term {
+        /// The term, e.g. "idempotent".
+        term: String,
+        /// What it means, at least one, e.g. "calling it twice has the same effect as once".
+        meanings: Vec<String>,
+    },
 }
 
 impl ItemFields {
@@ -121,10 +130,11 @@ impl ItemFields {
             Self::Word { .. } => "word",
             Self::Phrase { .. } => "phrase",
             Self::Basic { .. } => "basic",
+            Self::Term { .. } => "term",
         }
     }
 
-    /// The Written Form, or a Basic Item's prompt.
+    /// The Written Form, a Basic Item's prompt or a Term's term.
     pub fn written_form(&self) -> &str {
         match self {
             Self::Kanji { written_form, .. }
@@ -133,6 +143,9 @@ impl ItemFields {
             | Self::Basic {
                 prompt: written_form,
                 ..
+            }
+            | Self::Term {
+                term: written_form, ..
             } => written_form,
         }
     }
@@ -149,6 +162,7 @@ impl ItemFields {
                 vec![Direction::Meaning, Direction::Recall, Direction::Listening]
             }
             Self::Basic { .. } => vec![Direction::Basic],
+            Self::Term { .. } => vec![Direction::Meaning, Direction::Recall],
         }
     }
 
@@ -158,9 +172,11 @@ impl ItemFields {
             (
                 Self::Kanji { meanings, .. }
                 | Self::Word { meanings, .. }
-                | Self::Phrase { meanings, .. },
+                | Self::Phrase { meanings, .. }
+                | Self::Term { meanings, .. },
                 Direction::Meaning | Direction::Listening,
             ) => meanings.clone(),
+            (Self::Term { term, .. }, _) => vec![term.clone()],
             (Self::Basic { answers, .. }, _) => answers.clone(),
             (
                 Self::Kanji {
@@ -249,6 +265,13 @@ impl ItemFields {
                     answers,
                     "needs at least one answer, and no answer may be empty",
                 )
+            }
+            Self::Term { term, meanings } => {
+                trim(term);
+                if term.is_empty() {
+                    return Err("term must not be empty");
+                }
+                clean_all(meanings, MEANINGS)
             }
         }
     }
@@ -577,11 +600,11 @@ pub struct StrugglingCard {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct FindItemsParams {
-    /// Text to find in the Written Form, Reading, Meanings, or a Basic prompt and answers, ignoring case. Omit to list every Item.
+    /// Text to find in the Written Form, Reading, Meanings, a Basic prompt and answers, or a Term's term, ignoring case. Omit to list every Item.
     pub query: Option<String>,
     /// Only Items in this Deck.
     pub deck: Option<String>,
-    /// Only Items of this kind: "kanji", "word", "phrase" or "basic".
+    /// Only Items of this kind: "kanji", "word", "phrase", "basic" or "term".
     pub kind: Option<String>,
     /// Only Items with this Tag.
     pub tag: Option<String>,
@@ -625,7 +648,7 @@ pub struct FieldChanges {
     /// New Reading in kana (Word or Phrase).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reading: Option<String>,
-    /// New full list of Meanings (Kanji, Word or Phrase).
+    /// New full list of Meanings (Kanji, Word, Phrase or Term).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meanings: Option<Vec<String>>,
     /// New full list of on Readings (Kanji).
@@ -640,6 +663,9 @@ pub struct FieldChanges {
     /// New full list of accepted answers (Basic).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answers: Option<Vec<String>>,
+    /// New term (Term).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub term: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -858,7 +884,7 @@ Change a Deck's cap with `set_deck_new_per_day`.",
     }
 
     #[tool(
-        description = "Find Items by text in their Written Form, Reading, Meanings, or a Basic prompt and answers, ignoring case, to get their ids for `update_item` or `delete_item`. Filter by Deck, kind, Tag or whether it is suspended. Returns each Item with whether it is suspended and its Cards' SRS Stage and next due, oldest Item first.",
+        description = "Find Items by text in their Written Form, Reading, Meanings, a Basic prompt and answers, or a Term's term, ignoring case, to get their ids for `update_item` or `delete_item`. Filter by Deck, kind, Tag or whether it is suspended. Returns each Item with whether it is suspended and its Cards' SRS Stage and next due, oldest Item first.",
         annotations(read_only_hint = true)
     )]
     pub async fn find_items(
@@ -867,10 +893,10 @@ Change a Deck's cap with `set_deck_new_per_day`.",
     ) -> Result<Json<FoundItems>, String> {
         let kind = trimmed(&p.kind);
         if let Some(k) = kind
-            && !["kanji", "word", "phrase", "basic"].contains(&k)
+            && !["kanji", "word", "phrase", "basic", "term"].contains(&k)
         {
             return Err(format!(
-                "unknown kind {k:?}: use \"kanji\", \"word\", \"phrase\" or \"basic\""
+                "unknown kind {k:?}: use \"kanji\", \"word\", \"phrase\", \"basic\" or \"term\""
             ));
         }
         let items = self
