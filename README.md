@@ -1,15 +1,19 @@
 # fsrs-mcp
 
-A self-hosted MCP server for studying Japanese kanji, words and phrases with spaced repetition. Your agent adds Items to a Deck, quizzes you, grades your typed answers pass or fail, and the server schedules each Card with FSRS. Data lives in SQLite on a Docker volume. Clients connect over Streamable HTTP at `/mcp` with a bearer token. See `GLOSSARY.md` for the terms.
+A self-hosted MCP server for spaced-repetition study of any subject, such as Japanese, tech terms and concepts, or commands. Keep each subject in its own Decks, such as `japanese` or `rust`. Your agent adds Items to a Deck, quizzes you, grades your typed answers pass or fail, and the server schedules each Card with FSRS. Data lives in SQLite on a Docker volume. Clients connect over Streamable HTTP at `/mcp` with a bearer token. See `GLOSSARY.md` for the terms.
 
 ## Items and Cards
 
 An Item is one thing you learn, in exactly one Deck. Its kind decides its Cards, one per direction, each with its own schedule:
 
 - Kanji: meaning and reading Cards.
-- Word: meaning, reading (only when its Written Form has kanji) and production Cards.
-- Phrase: meaning, production and listening Cards. The agent plays a listening Card with its own text-to-speech.
-- Basic: one Card, for anything that isn't Japanese.
+- Word: meaning, reading (only when its Written Form has kanji) and recall Cards.
+- Phrase: meaning, recall and listening Cards. The agent plays a listening Card with its own text-to-speech.
+- Term: meaning and recall Cards, for a word or name from a field of study, such as idempotent.
+- Concept: one Card, for a question answered in your own words, graded on the Key Points it must cover.
+- Basic: one Card, for a prompt and its accepted answers. Use it for anything else, such as a command or what a code snippet prints.
+
+A Recall Card shows a Meaning and asks for the Item: its Reading in kana for a Word or Phrase, the term for a Term.
 
 Once one Card of an Item is reviewed, its other Cards wait until the next local day. Each Deck introduces at most its Daily New-Item Cap of New Items per day, counting Items, not Cards. `NEW_PER_DAY` is the default cap. The agent grades every Review (see `docs/adr/0001-agent-grades-reviews.md`).
 
