@@ -83,6 +83,8 @@ pub const MIGRATIONS: &[&str] = &["
     ALTER TABLE reviews ADD COLUMN reps_before INTEGER;
     ALTER TABLE reviews ADD COLUMN lapses_before INTEGER;
     ALTER TABLE reviews ADD COLUMN last_review_before INTEGER;
+", "
+    UPDATE cards SET direction = 'recall' WHERE direction = 'production';
 "];
 
 /// Why `Store::undo_review` refused a Review.

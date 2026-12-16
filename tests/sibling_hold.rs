@@ -38,7 +38,7 @@ async fn reviewing_a_card_holds_its_sibling_cards_until_local_midnight() {
         [
             ("食べる", Meaning),
             ("食べる", Reading),
-            ("食べる", Production),
+            ("食べる", Recall),
             ("犬", Meaning),
         ]
     );
@@ -51,7 +51,7 @@ async fn the_hold_covers_due_reviews_and_learning_cards() {
         .add_items("japanese", vec![word("食べる", "たべる", &["to eat"])])
         .await
         .unwrap();
-    let [meaning, reading, production] = [0, 1, 2].map(|i| added[0].cards[i].id);
+    let [meaning, reading, recall] = [0, 1, 2].map(|i| added[0].cards[i].id);
     // Reading becomes a Learning Card due since day 2, meaning a Review due on day 5.
     let r = h.review(meaning, true).await.unwrap();
     h.advance_to(&r);
@@ -63,21 +63,17 @@ async fn the_hold_covers_due_reviews_and_learning_cards() {
     let stages: Vec<_> = due.iter().map(|c| c.stage).collect();
     assert_eq!(stages, [Beginner, Adept, New]);
 
-    h.review(production, true).await.unwrap();
+    h.review(recall, true).await.unwrap();
 
     assert!(h.get_due(None, None).await.unwrap().is_empty());
     h.advance(Duration::minutes(10));
     let due = h.get_due(None, None).await.unwrap();
-    assert_eq!(cards(&due), [("食べる", Production)]);
+    assert_eq!(cards(&due), [("食べる", Recall)]);
     h.advance(Duration::days(1));
     let due = h.get_due(None, None).await.unwrap();
     assert_eq!(
         cards(&due),
-        [
-            ("食べる", Reading),
-            ("食べる", Meaning),
-            ("食べる", Production)
-        ]
+        [("食べる", Reading), ("食べる", Meaning), ("食べる", Recall)]
     );
 }
 
@@ -120,6 +116,6 @@ async fn the_hold_ends_at_midnight_in_tz_not_utc() {
     let due = h.get_due(None, None).await.unwrap();
     assert_eq!(
         cards(&due),
-        [("犬", Meaning), ("犬", Reading), ("犬", Production)]
+        [("犬", Meaning), ("犬", Reading), ("犬", Recall)]
     );
 }

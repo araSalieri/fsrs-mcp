@@ -104,9 +104,9 @@ async fn the_count_resets_at_local_midnight_and_other_cards_do_not_count() {
     assert_eq!(
         cards(&due)[3..],
         [
-            ("japanese 1", Production),
-            ("japanese 2", Production),
-            ("japanese 3", Production),
+            ("japanese 1", Recall),
+            ("japanese 2", Recall),
+            ("japanese 3", Recall),
             ("japanese 4", Meaning),
             ("japanese 5", Meaning),
             ("japanese 6", Meaning),
