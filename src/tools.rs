@@ -839,6 +839,26 @@ Validated like `add_items`; a change that would duplicate another Item in the de
             .item(id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("unknown item id {id}"))?;
+        // A Reading filled from an all-kana Written Form is filled again from a new all-kana one. Gaining kanji keeps it: it is likely the new form's Reading.
+        if let ItemFields::Word {
+            written_form,
+            reading,
+            ..
+        }
+        | ItemFields::Phrase {
+            written_form,
+            reading,
+            ..
+        } = &mut item.fields
+            && p.fields.reading.is_none()
+            && p.fields
+                .written_form
+                .as_deref()
+                .is_some_and(|f| f.trim().chars().all(is_kana))
+            && reading.as_ref() == Some(written_form)
+        {
+            *reading = None;
+        }
         let kind = item.fields.kind();
         let mut fields = serde_json::to_value(&item.fields).unwrap();
         for (key, value) in serde_json::to_value(p.fields).unwrap().as_object().unwrap() {

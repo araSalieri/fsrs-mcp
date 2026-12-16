@@ -289,6 +289,34 @@ async fn a_kana_only_word_that_gains_kanji_gets_a_new_reading_card() {
 }
 
 #[tokio::test]
+async fn a_new_written_form_refills_a_reading_that_was_filled_from_the_old_one() {
+    let h = Harness::new();
+    let added = h
+        .add_items("japanese", vec![word("ちょっと", "", &["a little"])])
+        .await
+        .unwrap();
+
+    let updated = h
+        .update_item(change(
+            added[0].item.id,
+            FieldChanges {
+                written_form: Some("ちょうど".into()),
+                ..Default::default()
+            },
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        updated.item.fields,
+        ItemFields::Word {
+            written_form: "ちょうど".into(),
+            reading: Some("ちょうど".into()),
+            meanings: strings(&["a little"]),
+        }
+    );
+}
+
+#[tokio::test]
 async fn a_word_that_loses_its_kanji_loses_its_reading_card_and_its_reviews() {
     let h = Harness::new();
     let added = h
