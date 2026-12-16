@@ -47,22 +47,25 @@ async fn a_phrase_gets_meaning_production_and_listening_cards() {
         )
         .await
         .unwrap();
-    h.introduce(&added[0]).await;
+    h.review(added[0].cards[0].id, true).await.unwrap();
+    h.introduce(&added[1]).await;
     let due = h.get_due(None, None).await.unwrap();
 
     assert_eq!(
         cards(&due),
         [
             ("お疲れ様です", Meaning),
+            ("いただきます", Meaning),
             ("お疲れ様です", Production),
             ("お疲れ様です", Listening),
-            ("いただきます", Meaning),
+            ("いただきます", Production),
+            ("いただきます", Listening),
         ]
     );
     assert_eq!(due[0].answers, ["thanks for your work"]);
-    assert_eq!(due[1].answers, ["おつかれさまです"]);
-    assert_eq!(due[2].answers, ["thanks for your work"]);
-    assert_eq!(due[3].answers, ["let's eat"]);
+    assert_eq!(due[2].answers, ["おつかれさまです"]);
+    assert_eq!(due[3].answers, ["thanks for your work"]);
+    assert_eq!(due[4].answers, ["いただきます"]);
 }
 
 #[tokio::test]
