@@ -57,6 +57,13 @@ pub enum ItemFields {
         /// What it means in English, at least one, e.g. "thanks for your work".
         meanings: Vec<String>,
     },
+    /// Anything that is not Japanese: a free prompt and its accepted answers.
+    Basic {
+        /// The question to show, e.g. "Capital of France?".
+        prompt: String,
+        /// What passes, at least one, e.g. "Paris".
+        answers: Vec<String>,
+    },
 }
 
 impl ItemFields {
@@ -66,14 +73,20 @@ impl ItemFields {
             Self::Kanji { .. } => "kanji",
             Self::Word { .. } => "word",
             Self::Phrase { .. } => "phrase",
+            Self::Basic { .. } => "basic",
         }
     }
 
+    /// The Written Form, or a Basic Item's prompt.
     pub fn written_form(&self) -> &str {
         match self {
             Self::Kanji { written_form, .. }
             | Self::Word { written_form, .. }
-            | Self::Phrase { written_form, .. } => written_form,
+            | Self::Phrase { written_form, .. }
+            | Self::Basic {
+                prompt: written_form,
+                ..
+            } => written_form,
         }
     }
 
@@ -94,6 +107,7 @@ impl ItemFields {
                 Direction::Production,
                 Direction::Listening,
             ],
+            Self::Basic { .. } => vec![Direction::Basic],
         }
     }
 
@@ -106,6 +120,7 @@ impl ItemFields {
                 | Self::Phrase { meanings, .. },
                 Direction::Meaning | Direction::Listening,
             ) => meanings.clone(),
+            (Self::Basic { answers, .. }, _) => answers.clone(),
             (
                 Self::Kanji {
                     on_readings,
@@ -138,7 +153,7 @@ impl ItemFields {
                 if !(chars.next().is_some_and(is_kanji) && chars.next().is_none()) {
                     return Err("written_form must be exactly one kanji");
                 }
-                clean_meanings(meanings)?;
+                clean_all(meanings, MEANINGS)?;
                 for r in on_readings.iter_mut().chain(kun_readings.iter_mut()) {
                     trim(r);
                 }
@@ -161,7 +176,7 @@ impl ItemFields {
                 if written_form.is_empty() {
                     return Err("written_form must not be empty");
                 }
-                clean_meanings(meanings)?;
+                clean_all(meanings, MEANINGS)?;
                 if let Some(r) = reading.as_mut() {
                     trim(r);
                 }
@@ -172,6 +187,16 @@ impl ItemFields {
                     *reading = Some(written_form.clone());
                 }
                 Ok(())
+            }
+            Self::Basic { prompt, answers } => {
+                trim(prompt);
+                if prompt.is_empty() {
+                    return Err("prompt must not be empty");
+                }
+                clean_all(
+                    answers,
+                    "needs at least one answer, and no answer may be empty",
+                )
             }
         }
     }
@@ -189,6 +214,8 @@ pub enum Direction {
     Production,
     /// Play the Phrase's Reading with text-to-speech without showing its text, ask for a Meaning.
     Listening,
+    /// Show a Basic Item's prompt, ask for an answer.
+    Basic,
 }
 
 impl Direction {
@@ -198,6 +225,7 @@ impl Direction {
             Self::Reading => "reading",
             Self::Production => "production",
             Self::Listening => "listening",
+            Self::Basic => "basic",
         }
     }
 
@@ -208,6 +236,7 @@ impl Direction {
             "reading" => Self::Reading,
             "production" => Self::Production,
             "listening" => Self::Listening,
+            "basic" => Self::Basic,
             _ => panic!("unknown direction {s:?} in the database"),
         }
     }
@@ -333,11 +362,13 @@ fn trim(s: &mut String) {
     *s = s.trim().to_string();
 }
 
-/// Trims every Meaning and rejects an empty list or an empty Meaning.
-fn clean_meanings(meanings: &mut [String]) -> Result<(), &'static str> {
-    meanings.iter_mut().for_each(trim);
-    if meanings.is_empty() || meanings.iter().any(String::is_empty) {
-        return Err("needs at least one meaning, and no meaning may be empty");
+const MEANINGS: &str = "needs at least one meaning, and no meaning may be empty";
+
+/// Trims every entry and rejects an empty list or an empty entry with `err`.
+fn clean_all(list: &mut [String], err: &'static str) -> Result<(), &'static str> {
+    list.iter_mut().for_each(trim);
+    if list.is_empty() || list.iter().any(String::is_empty) {
+        return Err(err);
     }
     Ok(())
 }

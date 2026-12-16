@@ -160,3 +160,14 @@ pub fn phrase(written_form: &str, reading: &str, meanings: &[&str]) -> NewItem {
         tags: vec![],
     }
 }
+
+/// A Basic Item with no Tags.
+pub fn basic(prompt: &str, answers: &[&str]) -> NewItem {
+    NewItem {
+        fields: ItemFields::Basic {
+            prompt: prompt.into(),
+            answers: strings(answers),
+        },
+        tags: vec![],
+    }
+}

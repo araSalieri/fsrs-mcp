@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Harness, cards, kanji, phrase};
+use common::{Harness, basic, cards, kanji, phrase};
 use fsrs_mcp::tools::Direction::*;
 
 #[tokio::test]
@@ -74,4 +74,30 @@ async fn a_phrase_with_kanji_needs_a_reading() {
         .unwrap_err();
 
     assert!(err.starts_with("item 1:"), "{err}");
+}
+
+#[tokio::test]
+async fn a_basic_item_gets_one_card_answered_by_its_answers() {
+    let h = Harness::new();
+
+    h.add_items(
+        "rust",
+        vec![basic("What does `?` do?", &["propagates errors"])],
+    )
+    .await
+    .unwrap();
+    let due = h.get_due(None, None).await.unwrap();
+
+    assert_eq!(cards(&due), [("What does `?` do?", Basic)]);
+    assert_eq!(due[0].answers, ["propagates errors"]);
+}
+
+#[tokio::test]
+async fn a_basic_item_needs_a_prompt_and_an_answer() {
+    let h = Harness::new();
+
+    for item in [basic(" ", &["a"]), basic("q", &[]), basic("q", &["a", " "])] {
+        let err = h.add_items("rust", vec![item]).await.unwrap_err();
+        assert!(err.starts_with("item 1:"), "{err}");
+    }
 }
