@@ -2,7 +2,7 @@ mod common;
 
 use chrono::{Duration, TimeZone, Utc};
 use chrono_tz::Tz;
-use common::{Harness, TempDb, basic, cards, config, kanji, phrase, word};
+use common::{Harness, basic, cards, config, kanji, phrase, word};
 use fsrs_mcp::{
     config::Config,
     store::Store,
@@ -207,26 +207,17 @@ async fn a_cap_changed_mid_day_applies_to_the_rest_of_today() {
 }
 
 #[tokio::test]
-async fn a_decks_own_cap_survives_reopening_the_database() {
-    let db = TempDb::new("deck-cap");
-    let open = || {
-        Harness::with(
-            Store::open(&db.0).unwrap(),
-            Config {
-                new_per_day: 3,
-                ..config()
-            },
-        )
-    };
-    open()
-        .set_deck_new_per_day("japanese", Some(1))
-        .await
-        .unwrap();
+async fn a_decks_own_cap_stays_after_its_last_item_is_deleted() {
+    let h = harness(Tz::UTC);
+    let items = add(&h, "japanese", 1).await;
+    h.set_deck_new_per_day("japanese", Some(1)).await.unwrap();
+    h.delete_item(items[0].item.id).await.unwrap();
+    assert!(h.list_decks().await.unwrap().is_empty());
 
-    let h = open();
     add(&h, "japanese", 3).await;
 
-    assert_eq!(forms(&h.get_due(None, None).await.unwrap()), ["japanese 1"]);
+    let decks = h.list_decks().await.unwrap();
+    assert_eq!((decks[0].new_per_day, decks[0].own), (1, true));
 }
 
 #[tokio::test]
