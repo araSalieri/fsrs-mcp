@@ -419,8 +419,7 @@ impl Store {
         Ok(Ok(UndoResult {
             card_id,
             item,
-            due: (stage != Stage::New)
-                .then(|| before.due.to_rfc3339_opts(SecondsFormat::Secs, true)),
+            due: next_due(stage, before.due),
             stage,
             review_id,
         }))
@@ -624,7 +623,7 @@ fn item_cards(conn: &Connection, item: Item) -> rusqlite::Result<ItemCards> {
                 id: r.get(0)?,
                 direction: Direction::parse(&r.get::<_, String>(1)?),
                 stage,
-                due: (stage != Stage::New).then(|| due.to_rfc3339_opts(SecondsFormat::Secs, true)),
+                due: next_due(stage, due),
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -633,6 +632,11 @@ fn item_cards(conn: &Connection, item: Item) -> rusqlite::Result<ItemCards> {
         suspended,
         cards,
     })
+}
+
+/// When a Card in SRS Stage `stage` is next due, UTC, RFC 3339, or None for a New Card.
+fn next_due(stage: Stage, due: DateTime<Utc>) -> Option<String> {
+    (stage != Stage::New).then(|| due.to_rfc3339_opts(SecondsFormat::Secs, true))
 }
 
 /// Writes rs-fsrs Card `card`'s state to Card `id`.
