@@ -760,7 +760,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Undo a Card's latest Review: the Card goes back exactly as it was before it, and the Review is removed as if it never happened. \
+        description = "Undo a Card's latest Review: the Card goes back as it was before it, and the Review is removed as if it never happened. \
 Use only when the learner disputes a grade or asks to retry. To fix a grade, undo and then call `review` again with the right one. \
 Only a Card's latest Review can be undone, and not Reviews recorded before undo existed. \
 Returns the Card's id, its Item, when it is next due (null when new again), its SRS Stage, and its latest `review_id` now (null if none), which can be undone in turn.",
