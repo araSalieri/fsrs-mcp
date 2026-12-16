@@ -135,3 +135,16 @@ pub fn cards(due: &[DueCard]) -> Vec<(&str, Direction)> {
         .map(|c| (c.item.fields.written_form(), c.direction))
         .collect()
 }
+
+/// A Kanji Item with no Tags.
+pub fn kanji(written_form: &str, on: &[&str], kun: &[&str], meanings: &[&str]) -> NewItem {
+    NewItem {
+        fields: ItemFields::Kanji {
+            written_form: written_form.into(),
+            meanings: strings(meanings),
+            on_readings: strings(on),
+            kun_readings: strings(kun),
+        },
+        tags: vec![],
+    }
+}

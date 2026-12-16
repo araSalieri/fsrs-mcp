@@ -26,6 +26,19 @@ Filter by deck for a focused session. `limit` defaults to 10, at most 100.";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum ItemFields {
+    /// A single kanji character.
+    Kanji {
+        /// The kanji, exactly one character, e.g. "食".
+        written_form: String,
+        /// What it means in English, at least one, e.g. "eat".
+        meanings: Vec<String>,
+        /// On Readings in kana, e.g. "ショク".
+        #[serde(default)]
+        on_readings: Vec<String>,
+        /// Kun Readings in kana, with a dot before the okurigana, e.g. "た.べる".
+        #[serde(default)]
+        kun_readings: Vec<String>,
+    },
     /// A vocabulary word.
     Word {
         /// How it is written, in kanji, kana or both, e.g. "食べる".
@@ -41,19 +54,21 @@ impl ItemFields {
     /// The `kind` tag, as stored.
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::Kanji { .. } => "kanji",
             Self::Word { .. } => "word",
         }
     }
 
     pub fn written_form(&self) -> &str {
         match self {
-            Self::Word { written_form, .. } => written_form,
+            Self::Kanji { written_form, .. } | Self::Word { written_form, .. } => written_form,
         }
     }
 
     /// The Cards an Item with these fields has, in the order they are created.
     pub fn directions(&self) -> Vec<Direction> {
         match self {
+            Self::Kanji { .. } => vec![Direction::Meaning, Direction::Reading],
             Self::Word { written_form, .. } if written_form.chars().any(is_kanji) => {
                 vec![
                     Direction::Meaning,
@@ -68,7 +83,21 @@ impl ItemFields {
     /// What passes a Card in `direction`.
     pub fn answers(&self, direction: Direction) -> Vec<String> {
         match (self, direction) {
-            (Self::Word { meanings, .. }, Direction::Meaning) => meanings.clone(),
+            (Self::Kanji { meanings, .. } | Self::Word { meanings, .. }, Direction::Meaning) => {
+                meanings.clone()
+            }
+            (
+                Self::Kanji {
+                    on_readings,
+                    kun_readings,
+                    ..
+                },
+                _,
+            ) => on_readings
+                .iter()
+                .chain(kun_readings)
+                .map(|r| r.replace('.', ""))
+                .collect(),
             (Self::Word { reading, .. }, Direction::Reading | Direction::Production) => {
                 reading.iter().cloned().collect()
             }
@@ -78,6 +107,26 @@ impl ItemFields {
     /// Trims every field and rejects empty ones, filling a left-out Reading of an all-kana Written Form.
     fn clean(&mut self) -> Result<(), &'static str> {
         match self {
+            Self::Kanji {
+                written_form,
+                meanings,
+                on_readings,
+                kun_readings,
+            } => {
+                trim(written_form);
+                let mut chars = written_form.chars();
+                if !(chars.next().is_some_and(is_kanji) && chars.next().is_none()) {
+                    return Err("written_form must be exactly one kanji");
+                }
+                clean_meanings(meanings)?;
+                for r in on_readings.iter_mut().chain(kun_readings.iter_mut()) {
+                    trim(r);
+                }
+                if on_readings.is_empty() && kun_readings.is_empty() {
+                    return Err("needs at least one on or kun reading");
+                }
+                Ok(())
+            }
             Self::Word {
                 written_form,
                 reading,
@@ -87,12 +136,7 @@ impl ItemFields {
                 if written_form.is_empty() {
                     return Err("written_form must not be empty");
                 }
-                for m in meanings.iter_mut() {
-                    trim(m);
-                }
-                if meanings.is_empty() || meanings.iter().any(String::is_empty) {
-                    return Err("needs at least one meaning, and no meaning may be empty");
-                }
+                clean_meanings(meanings)?;
                 if let Some(r) = reading.as_mut() {
                     trim(r);
                 }
@@ -258,6 +302,15 @@ impl Tools {
 
 fn trim(s: &mut String) {
     *s = s.trim().to_string();
+}
+
+/// Trims every Meaning and rejects an empty list or an empty Meaning.
+fn clean_meanings(meanings: &mut [String]) -> Result<(), &'static str> {
+    meanings.iter_mut().for_each(trim);
+    if meanings.is_empty() || meanings.iter().any(String::is_empty) {
+        return Err("needs at least one meaning, and no meaning may be empty");
+    }
+    Ok(())
 }
 
 /// Trims a deck name in place and rejects an empty one.
