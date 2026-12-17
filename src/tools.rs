@@ -54,6 +54,7 @@ listening is for a Phrase: play its Reading with text-to-speech, do not show its
 basic shows the prompt and asks for an answer; \
 concept shows the question and asks for an answer in the learner's own words. \
 The answers are for grading only. \
+A Card failed before may carry `latest_failed_response`, what the learner typed the last time they failed it. Bring it up only after grading the new Review, e.g. to point out a repeated mistake, never before the learner answers. \
 Filter by Deck or Tag for a focused session. `limit` defaults to 10, at most 100. ",
     quiz_rules!()
 );
@@ -412,6 +413,9 @@ pub struct DueCard {
     /// For grading only. Never show these before the learner answers.
     pub answers: Vec<String>,
     pub stage: Stage,
+    /// What the learner typed in this Card's newest failed Review that has a Response. Bring it up only after grading the new Review, never before the learner answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_failed_response: Option<String>,
 }
 
 /// How far along a Card is, read from its current interval. A label only: FSRS decides when the Card comes back.
