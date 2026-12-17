@@ -19,6 +19,8 @@ const STATE_REVIEW: i64 = State::Review as i64;
 const STRUGGLING_LAPSES: i64 = 3;
 /// `get_stats` lists at most this many Struggling Cards.
 const STRUGGLING_MAX: i64 = 10;
+/// `get_stats` lists at most this many failed Responses per Struggling Card.
+const STRUGGLING_RESPONSES: i64 = 3;
 /// Matches an Item `i` in Deck `:deck` and with Tag `:tag`, each filter off when null.
 const IN_DECK_WITH_TAG: &str = "(:deck IS NULL OR i.deck = :deck)
     AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))";
@@ -515,7 +517,7 @@ impl Store {
         let mut stmt = conn.prepare(&format!(
             "SELECT c.id, c.direction, c.lapses, i.id, i.deck, i.fields, i.tags,
                     (SELECT json_group_array(response ORDER BY id DESC) FROM (
-                        SELECT r.id, r.response {FAILED_RESPONSES} LIMIT 3))
+                        SELECT r.id, r.response {FAILED_RESPONSES} LIMIT :max_responses))
              FROM cards c JOIN items i ON i.id = c.item_id
              WHERE c.lapses >= :min_lapses AND NOT i.suspended AND {IN_DECK_WITH_TAG}
              ORDER BY c.lapses DESC, c.id LIMIT :max"
@@ -525,6 +527,7 @@ impl Store {
             ":tag": tag,
             ":min_lapses": STRUGGLING_LAPSES,
             ":max": STRUGGLING_MAX,
+            ":max_responses": STRUGGLING_RESPONSES,
         };
         stmt.query_map(args, |r| {
             Ok(StrugglingCard {
