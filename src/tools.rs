@@ -72,12 +72,12 @@ and the Card's SRS Stage after this Review, e.g. to tell the learner it is now a
 
 const GET_STATS: &str = "Show how the learner is doing: Reviews and Retention over the last `days` local days (default 30), \
 Cards in each SRS Stage, Cards due on each of the next 7 local days, per Deck, per kind, per direction and in total, \
-and the Struggling Cards (3 or more Lapses) in `struggling`, with their Items. \
+and the Struggling Cards (3 or more Lapses) in `struggling`, with their Items and up to 3 of their latest failed Responses (what the learner typed). \
 Call it when the learner asks about their progress, e.g. \"how am I doing?\". \
 Retention is the share of passed Reviews of Cards past learning. Compare it with the desired retention setting FSRS schedules for: \
 well below it means the Cards are too hard or the target too high, and a few Reviews say little. \
 A kind or direction well below the rest, such as listening or recall, is a weak spot to point out. \
-Offer to drill the Struggling Cards, or to rewrite their Items with `update_item` (e.g. a clearer Meaning). \
+Offer to drill the Struggling Cards, naming the mistake their failed Responses show the learner repeating, or to rewrite their Items with `update_item` (e.g. a clearer Meaning when the Responses mix it up with another word). \
 Filter by Deck or Tag to narrow every count. \
 SRS Stages, the forecast and Struggling Cards leave out Suspended Items, while Reviews and Retention still count their past Reviews.";
 
@@ -632,6 +632,8 @@ pub struct StrugglingCard {
     pub item: Item,
     /// Lapses over all time.
     pub lapses: i64,
+    /// What the learner typed in up to 3 of this Card's latest failed Reviews that have a Response, newest first.
+    pub failed_responses: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]

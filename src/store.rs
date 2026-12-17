@@ -512,7 +512,11 @@ impl Store {
     ) -> rusqlite::Result<Vec<StrugglingCard>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(&format!(
-            "SELECT c.id, c.direction, c.lapses, i.id, i.deck, i.fields, i.tags
+            "SELECT c.id, c.direction, c.lapses, i.id, i.deck, i.fields, i.tags,
+                    (SELECT json_group_array(response ORDER BY id DESC) FROM (
+                        SELECT id, response FROM reviews
+                        WHERE card_id = c.id AND NOT pass AND response IS NOT NULL
+                        ORDER BY id DESC LIMIT 3))
              FROM cards c JOIN items i ON i.id = c.item_id
              WHERE c.lapses >= :min_lapses AND NOT i.suspended AND {IN_DECK_WITH_TAG}
              ORDER BY c.lapses DESC, c.id LIMIT :max"
@@ -529,6 +533,7 @@ impl Store {
                 direction: Direction::parse(&r.get::<_, String>(1)?),
                 lapses: r.get(2)?,
                 item: item(r, 3)?,
+                failed_responses: serde_json::from_str(&r.get::<_, String>(7)?).unwrap(),
             })
         })?
         .collect()

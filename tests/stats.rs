@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 
 use chrono::{Duration, TimeZone, Utc};
 use chrono_tz::Tz;
-use common::{Harness, basic, config, due, kanji, phrase, word};
+use common::{Harness, TempDb, basic, config, due, kanji, phrase, word};
 use fsrs_mcp::{
     config::Config,
-    store::Store,
+    store::{MIGRATIONS, Store},
     tools::{AddedItem, Direction, Stats, StatsResult},
 };
 use serde_json::json;
@@ -349,9 +349,104 @@ fn get_stats_is_read_only_and_says_how_to_read_it() {
         "desired retention",
         "struggling",
         "drill",
+        "failed Responses",
         "rewrite",
         "listening",
     ] {
         assert!(d.contains(phrase), "lacks {phrase:?}");
     }
+}
+
+/// Takes a New Card past learning, then fails it from Review once per Response, each a Lapse with that Response, or none.
+async fn lapse_responding(h: &Harness, id: i64, responses: &[Option<&str>]) {
+    graduate(h, id).await;
+    for response in responses {
+        match response {
+            Some(r) => h.review_responding(id, false, r).await.unwrap(),
+            None => h.review(id, false).await.unwrap(),
+        };
+        h.review_responding(id, true, "passed").await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_struggling_card_lists_its_last_3_failed_responses_newest_first() {
+    let h = Harness::new();
+    let id = add(&h, "kanji", 1).await[0];
+    let typed = [Some("one"), Some("two"), None, Some("three"), Some("four")];
+    lapse_responding(&h, id, &typed).await;
+
+    let s = h.get_stats(None, None, None).await.unwrap();
+
+    assert_eq!(s.struggling[0].failed_responses, ["four", "three", "two"]);
+}
+
+#[tokio::test]
+async fn a_struggling_card_lists_fewer_failed_responses_when_it_has_fewer_and_none_of_its_siblings()
+{
+    let h = Harness::new();
+    let added = h
+        .add_items("japanese", vec![word("食べる", "たべる", &["to eat"])])
+        .await
+        .unwrap();
+    let (meaning, recall) = (
+        card(&added[0], Direction::Meaning),
+        card(&added[0], Direction::Recall),
+    );
+    lapse_responding(&h, meaning, &[None, Some("to drink"), None]).await;
+    h.advance(Duration::days(1));
+    h.review_responding(recall, false, "飲む").await.unwrap();
+
+    let s = h.get_stats(None, None, None).await.unwrap();
+
+    assert_eq!(struggling(&s), [("食べる", Direction::Meaning, 3)]);
+    assert_eq!(s.struggling[0].failed_responses, ["to drink"]);
+}
+
+#[tokio::test]
+async fn an_undone_failed_review_drops_its_response_from_the_struggling_card() {
+    let h = Harness::new();
+    let id = add(&h, "kanji", 1).await[0];
+    lapse_responding(&h, id, &[Some("one"), Some("two"), Some("three")]).await;
+    let fail = h.review_responding(id, false, "four").await.unwrap();
+
+    h.undo_review(fail.review_id).await.unwrap();
+
+    let s = h.get_stats(None, None, None).await.unwrap();
+    assert_eq!(s.struggling[0].failed_responses, ["three", "two", "one"]);
+}
+
+#[tokio::test]
+async fn a_struggling_card_whose_lapses_predate_responses_is_listed_with_none() {
+    let db = TempDb::new("stats-struggling-migration");
+    // The schema before Responses, with a Basic Item whose Card lapsed 3 times in December.
+    let old = rusqlite::Connection::open(&db.0).unwrap();
+    for sql in &MIGRATIONS[..4] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute_batch(
+        r#"PRAGMA user_version = 4;
+        INSERT INTO items (id, deck, kind, written_form, fields, tags, created_at)
+        VALUES (1, 'trivia', 'basic', 'Capital of France?',
+                '{"kind":"basic","prompt":"Capital of France?","answers":["Paris"]}', '[]', 1764547200);
+        INSERT INTO cards (id, item_id, direction, created_at, due, stability, difficulty,
+                           reps, lapses, state, last_review)
+        VALUES (1, 1, 'basic', 1764547200, 1767225600, 2.0, 8.0, 9, 3, 2, 1767139200);
+        INSERT INTO reviews (id, card_id, reviewed_at, pass, state_before, state_after,
+                             elapsed_days, scheduled_days_before, scheduled_days_after)
+        VALUES (1, 1, 1765152000, 0, 2, 3, 7, 7, 0),
+               (2, 1, 1765756800, 0, 2, 3, 7, 7, 0),
+               (3, 1, 1766361600, 0, 2, 3, 7, 7, 0);"#,
+    )
+    .unwrap();
+    drop(old);
+    let h = Harness::with_store(Store::open(&db.0).unwrap());
+
+    let s = h.get_stats(None, None, None).await.unwrap();
+
+    assert_eq!(
+        struggling(&s),
+        [("Capital of France?", Direction::Basic, 3)]
+    );
+    assert!(s.struggling[0].failed_responses.is_empty());
 }
