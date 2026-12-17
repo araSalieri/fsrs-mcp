@@ -461,7 +461,7 @@ pub struct ReviewParams {
     pub card_id: i64,
     /// True if the learner's answer is correct under the quiz rules.
     pub pass: bool,
-    /// What the learner typed, as given. Pass it every time they typed one, pass or fail; leave it out when they typed nothing.
+    /// What the learner typed, as given, at most 2000 characters after trimming. Pass it whenever they typed an answer, pass or fail; leave it out when they typed nothing.
     pub response: Option<String>,
 }
 
