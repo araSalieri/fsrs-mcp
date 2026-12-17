@@ -187,6 +187,7 @@ fn both_quiz_tools_carry_the_quiz_rules() {
             "means the same",
             "must match the kana exactly",
             "romaji fails",
+            "means or does the same as an accepted answer",
             "\"I don't know\" is a fail",
             "`update_item`",
             "never pass a wrong answer",

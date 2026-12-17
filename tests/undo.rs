@@ -153,11 +153,7 @@ async fn undoing_a_review_lifts_the_sibling_hold_it_caused() {
 
     assert_eq!(
         cards(&h.get_due(None, None).await.unwrap()),
-        [
-            ("食べる", Meaning),
-            ("食べる", Reading),
-            ("食べる", Production)
-        ]
+        [("食べる", Meaning), ("食べる", Reading), ("食べる", Recall)]
     );
 }
 

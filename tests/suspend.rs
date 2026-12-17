@@ -52,7 +52,7 @@ async fn a_suspended_items_cards_are_never_offered_until_it_is_resumed() {
     assert!(!updated.suspended);
     assert_eq!(
         cards(&h.get_due(None, None).await.unwrap()),
-        [("犬", Meaning), ("犬", Reading), ("犬", Production)]
+        [("犬", Meaning), ("犬", Reading), ("犬", Recall)]
     );
 }
 
@@ -124,10 +124,10 @@ async fn resuming_offers_cards_that_fell_due_at_once_and_keeps_the_others_due_da
         .add_items("japanese", vec![word("犬", "いぬ", &["dog"])])
         .await
         .unwrap();
-    let [meaning, _, production] = [0, 1, 2].map(|i| added[0].cards[i].id);
+    let [meaning, _, recall] = [0, 1, 2].map(|i| added[0].cards[i].id);
     h.introduce(&added[0]).await;
     let passed = h.review(meaning, true).await.unwrap();
-    let failed = h.review(production, false).await.unwrap();
+    let failed = h.review(recall, false).await.unwrap();
     let id = added[0].item.id;
     h.update_item(suspend(id, true)).await.unwrap();
 
@@ -137,7 +137,7 @@ async fn resuming_offers_cards_that_fell_due_at_once_and_keeps_the_others_due_da
 
     assert_eq!(
         cards(&h.get_due(None, None).await.unwrap()),
-        [("犬", Production), ("犬", Reading)]
+        [("犬", Recall), ("犬", Reading)]
     );
     let dues: Vec<_> = resumed.cards.iter().map(|c| c.due.clone()).collect();
     assert_eq!(dues, [Some(passed.due), None, Some(failed.due)]);

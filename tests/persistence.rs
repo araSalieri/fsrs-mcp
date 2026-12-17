@@ -82,3 +82,43 @@ async fn a_review_recorded_before_undo_existed_cant_be_undone_and_the_rest_still
     let r = h.review(1, true).await.unwrap();
     assert_eq!(h.undo_review(r.review_id).await.unwrap().review_id, Some(1));
 }
+
+#[tokio::test]
+async fn a_stored_production_card_comes_back_as_recall_with_its_schedule_and_reviews() {
+    let db = TempDb::new("persistence-recall");
+    // The schema before the rename, with a Word whose production Card was passed the day before the Harness clock.
+    let old = rusqlite::Connection::open(&db.0).unwrap();
+    for sql in &MIGRATIONS[..3] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute_batch(
+        r#"PRAGMA user_version = 3;
+        INSERT INTO items (id, deck, kind, written_form, fields, tags, created_at)
+        VALUES (1, 'japanese', 'word', 'ねこ',
+                '{"kind":"word","written_form":"ねこ","reading":"ねこ","meanings":["cat"]}', '[]', 1767182400);
+        INSERT INTO cards (id, item_id, direction, created_at, due, last_review)
+        VALUES (1, 1, 'meaning', 1767182400, 1767182400, 1767182400);
+        INSERT INTO cards (id, item_id, direction, created_at, due, stability, difficulty,
+                           reps, state, last_review)
+        VALUES (2, 1, 'production', 1767182400, 1767787200, 6.0, 5.3, 1, 2, 1767182400);
+        INSERT INTO reviews (id, card_id, reviewed_at, pass, state_before, state_after,
+                             elapsed_days, scheduled_days_before, scheduled_days_after)
+        VALUES (1, 2, 1767182400, 1, 0, 2, 0, 0, 7);"#,
+    )
+    .unwrap();
+    drop(old);
+    let h = Harness::with_store(Store::open(&db.0).unwrap());
+
+    let found = h.find_items(FindItemsParams::default()).await.unwrap();
+
+    let recall = &found[0].cards[1];
+    assert_eq!((recall.id, recall.direction), (2, Recall));
+    assert_eq!(
+        chrono::DateTime::parse_from_rfc3339(recall.due.as_deref().unwrap())
+            .unwrap()
+            .timestamp(),
+        1767787200
+    );
+    let stats = h.get_stats(None, None, None).await.unwrap();
+    assert_eq!(stats.directions["recall"].reviews, 1);
+}

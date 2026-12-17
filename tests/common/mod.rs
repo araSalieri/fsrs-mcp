@@ -275,3 +275,30 @@ pub fn basic(prompt: &str, answers: &[&str]) -> NewItem {
         tags: vec![],
     }
 }
+
+/// A Term Item with no Tags.
+pub fn term(term: &str, meanings: &[&str]) -> NewItem {
+    NewItem {
+        fields: ItemFields::Term {
+            term: term.into(),
+            meanings: strings(meanings),
+        },
+        tags: vec![],
+    }
+}
+
+/// A Concept Item with no Tags.
+pub fn concept(question: &str, key_points: &[&str]) -> NewItem {
+    NewItem {
+        fields: ItemFields::Concept {
+            question: question.into(),
+            key_points: strings(key_points),
+        },
+        tags: vec![],
+    }
+}
+
+/// Each found Item's Written Form, term, question or prompt.
+pub fn forms(found: &[ItemCards]) -> Vec<&str> {
+    found.iter().map(|f| f.item.fields.written_form()).collect()
+}

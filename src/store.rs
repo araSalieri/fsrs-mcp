@@ -83,6 +83,8 @@ pub const MIGRATIONS: &[&str] = &["
     ALTER TABLE reviews ADD COLUMN reps_before INTEGER;
     ALTER TABLE reviews ADD COLUMN lapses_before INTEGER;
     ALTER TABLE reviews ADD COLUMN last_review_before INTEGER;
+", "
+    UPDATE cards SET direction = 'recall' WHERE direction = 'production';
 "];
 
 /// Why `Store::undo_review` refused a Review.
@@ -250,7 +252,7 @@ impl Store {
         .collect()
     }
 
-    /// Cards to quiz now, optionally only in `deck` and with `tag`, never of a Suspended Item: reviewed Cards due at or before `now`, oldest due first, then New Cards in the order their Items were added. Leaves out Cards with a Sibling Card reviewed since `day_start`. A New Item is offered through its meaning (or basic) Card only, and only while its Deck has introduced fewer Items since `day_start` than its cap, its own or `new_per_day`.
+    /// Cards to quiz now, optionally only in `deck` and with `tag`, never of a Suspended Item: reviewed Cards due at or before `now`, oldest due first, then New Cards in the order their Items were added. Leaves out Cards with a Sibling Card reviewed since `day_start`. A New Item is offered through its meaning, basic or concept Card only, and only while its Deck has introduced fewer Items since `day_start` than its cap, its own or `new_per_day`.
     pub fn due_cards(
         &self,
         deck: Option<&str>,
@@ -281,7 +283,7 @@ impl Store {
                  SELECT *, ROW_NUMBER() OVER (PARTITION BY deck, new_item
                                               ORDER BY created_at, item_id) AS n
                  FROM candidates
-                 WHERE NOT new_item OR direction IN (:meaning, :basic))
+                 WHERE NOT new_item OR direction IN (:meaning, :basic, :concept))
              SELECT c.id, c.direction, c.item_id, c.deck, c.fields, c.tags, c.state, c.scheduled_days
              FROM ranked c LEFT JOIN introduced t ON t.deck = c.deck
              WHERE NOT c.new_item
@@ -301,6 +303,7 @@ impl Store {
             ":new_per_day": new_per_day,
             ":meaning": Direction::Meaning.as_str(),
             ":basic": Direction::Basic.as_str(),
+            ":concept": Direction::Concept.as_str(),
         };
         stmt.query_map(args, |r| {
             let direction = Direction::parse(&r.get::<_, String>(1)?);

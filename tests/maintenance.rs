@@ -1,7 +1,7 @@
 mod common;
 
 use chrono::Duration;
-use common::{Harness, basic, kanji, strings, word};
+use common::{Harness, basic, forms, kanji, strings, word};
 use fsrs_mcp::tools::{
     Direction::*, FieldChanges, FindItemsParams, ItemCards, ItemFields, Stage, UpdateItemParams,
 };
@@ -33,11 +33,6 @@ fn query(q: &str) -> FindItemsParams {
         query: Some(q.into()),
         ..Default::default()
     }
-}
-
-/// Each found Item's Written Form, or prompt.
-fn forms(found: &[ItemCards]) -> Vec<&str> {
-    found.iter().map(|f| f.item.fields.written_form()).collect()
 }
 
 #[tokio::test]
@@ -107,7 +102,7 @@ async fn found_items_carry_each_cards_stage_and_next_due() {
         [
             (ids[0], Meaning, Stage::Beginner, Some(r.due)),
             (ids[1], Reading, Stage::New, None),
-            (ids[2], Production, Stage::New, None),
+            (ids[2], Recall, Stage::New, None),
         ]
     );
 }
@@ -158,6 +153,9 @@ async fn find_filters_by_deck_kind_and_tag_and_respects_the_limit() {
         .await
         .unwrap_err();
     assert!(err.contains("unknown kind \"kanjii\""), "{err}");
+    for k in ["kanji", "word", "phrase", "term", "concept", "basic"] {
+        assert!(err.contains(&format!("{k:?}")), "{err}");
+    }
     let found = h
         .find_items(FindItemsParams {
             tag: Some("n5".into()),
@@ -233,7 +231,7 @@ async fn an_update_changes_only_the_given_fields_and_keeps_every_cards_schedule(
         [
             (Meaning, Stage::Adept),
             (Reading, Stage::New),
-            (Production, Stage::New)
+            (Recall, Stage::New)
         ]
     );
 
@@ -281,7 +279,7 @@ async fn a_kana_only_word_that_gains_kanji_gets_a_new_reading_card() {
         [
             (Meaning, Stage::Beginner),
             (Reading, Stage::New),
-            (Production, Stage::New)
+            (Recall, Stage::New)
         ]
     );
     let reading = updated
@@ -347,7 +345,7 @@ async fn a_word_that_loses_its_kanji_loses_its_reading_card_and_its_reviews() {
 
     assert_eq!(
         stages(&updated),
-        [(Meaning, Stage::New), (Production, Stage::New)]
+        [(Meaning, Stage::New), (Recall, Stage::New)]
     );
     let err = h.review(reading, true).await.unwrap_err();
     assert!(err.contains(&reading.to_string()), "{err}");
