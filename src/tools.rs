@@ -58,8 +58,12 @@ Filter by Deck or Tag for a focused session. `limit` defaults to 10, at most 100
     quiz_rules!()
 );
 
+/// The longest Response `review` keeps, in characters after trimming.
+const RESPONSE_MAX: usize = 2000;
+
 const REVIEW: &str = concat!(
     "Record the learner's answer to a Card as pass or fail, and schedule its next review. \
+Pass what the learner typed as `response` every time they typed something, whether it passes or fails; leave it out only when they typed nothing. At most 2000 characters. \
 Returns the `review_id` (for `undo_review`), when the Card is next due, the interval until then, its Item, the accepted answers to show the learner now, \
 and the Card's SRS Stage after this Review, e.g. to tell the learner it is now adept. ",
     quiz_rules!()
@@ -453,6 +457,8 @@ pub struct ReviewParams {
     pub card_id: i64,
     /// True if the learner's answer is correct under the quiz rules.
     pub pass: bool,
+    /// What the learner typed, as given. Pass it every time they typed one, pass or fail; leave it out when they typed nothing.
+    pub response: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -798,6 +804,19 @@ impl Tools {
             ..Default::default()
         });
         let rating = if p.pass { Rating::Good } else { Rating::Again };
+        let response = p
+            .response
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty());
+        if let Some(n) = response
+            .map(|r| r.chars().count())
+            .filter(|&n| n > RESPONSE_MAX)
+        {
+            return Err(format!(
+                "response is {n} characters, at most {RESPONSE_MAX} allowed"
+            ));
+        }
         let now = (self.clock)();
         let Reviewed {
             card,
@@ -806,7 +825,7 @@ impl Tools {
             review_id,
         } = self
             .store
-            .review(p.card_id, &fsrs, rating, now)
+            .review(p.card_id, &fsrs, rating, response, now)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("unknown card id {}", p.card_id))?;
         Ok(Json(ReviewResult {
