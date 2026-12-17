@@ -19,9 +19,14 @@ const STATE_REVIEW: i64 = State::Review as i64;
 const STRUGGLING_LAPSES: i64 = 3;
 /// `get_stats` lists at most this many Struggling Cards.
 const STRUGGLING_MAX: i64 = 10;
+/// `get_stats` lists at most this many failed Responses per Struggling Card.
+const STRUGGLING_RESPONSES: i64 = 3;
 /// Matches an Item `i` in Deck `:deck` and with Tag `:tag`, each filter off when null.
 const IN_DECK_WITH_TAG: &str = "(:deck IS NULL OR i.deck = :deck)
     AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))";
+/// A Card `c`'s failed Reviews `r` that have a Response, newest first.
+const FAILED_RESPONSES: &str = "FROM reviews r
+    WHERE r.card_id = c.id AND NOT r.pass AND r.response IS NOT NULL ORDER BY r.id DESC";
 /// Matches a New Item `i`, with `:new` bound to `STATE_NEW`.
 const IS_NEW_ITEM: &str =
     "NOT EXISTS (SELECT 1 FROM cards n WHERE n.item_id = i.id AND n.state != :new)";
@@ -288,9 +293,7 @@ impl Store {
                  FROM candidates
                  WHERE NOT new_item OR direction IN (:meaning, :basic, :concept))
              SELECT c.id, c.direction, c.item_id, c.deck, c.fields, c.tags, c.state, c.scheduled_days,
-                    (SELECT r.response FROM reviews r
-                     WHERE r.card_id = c.id AND NOT r.pass AND r.response IS NOT NULL
-                     ORDER BY r.id DESC LIMIT 1)
+                    (SELECT r.response {FAILED_RESPONSES} LIMIT 1)
              FROM ranked c LEFT JOIN introduced t ON t.deck = c.deck
              WHERE NOT c.new_item
                 OR c.n <= COALESCE((SELECT new_per_day FROM deck_settings s WHERE s.deck = c.deck),
@@ -514,9 +517,7 @@ impl Store {
         let mut stmt = conn.prepare(&format!(
             "SELECT c.id, c.direction, c.lapses, i.id, i.deck, i.fields, i.tags,
                     (SELECT json_group_array(response ORDER BY id DESC) FROM (
-                        SELECT id, response FROM reviews
-                        WHERE card_id = c.id AND NOT pass AND response IS NOT NULL
-                        ORDER BY id DESC LIMIT 3))
+                        SELECT r.id, r.response {FAILED_RESPONSES} LIMIT :max_responses))
              FROM cards c JOIN items i ON i.id = c.item_id
              WHERE c.lapses >= :min_lapses AND NOT i.suspended AND {IN_DECK_WITH_TAG}
              ORDER BY c.lapses DESC, c.id LIMIT :max"
@@ -526,6 +527,7 @@ impl Store {
             ":tag": tag,
             ":min_lapses": STRUGGLING_LAPSES,
             ":max": STRUGGLING_MAX,
+            ":max_responses": STRUGGLING_RESPONSES,
         };
         stmt.query_map(args, |r| {
             Ok(StrugglingCard {

@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 
 use chrono::{Duration, TimeZone, Utc};
 use chrono_tz::Tz;
-use common::{Harness, TempDb, basic, config, due, kanji, phrase, word};
+use common::{Harness, TempDb, basic, before_responses, config, due, kanji, phrase, word};
 use fsrs_mcp::{
     config::Config,
-    store::{MIGRATIONS, Store},
+    store::Store,
     tools::{AddedItem, Direction, Stats, StatsResult},
 };
 use serde_json::json;
@@ -419,27 +419,18 @@ async fn an_undone_failed_review_drops_its_response_from_the_struggling_card() {
 #[tokio::test]
 async fn a_struggling_card_whose_lapses_predate_responses_is_listed_with_none() {
     let db = TempDb::new("stats-struggling-migration");
-    // The schema before Responses, with a Basic Item whose Card lapsed 3 times in December.
-    let old = rusqlite::Connection::open(&db.0).unwrap();
-    for sql in &MIGRATIONS[..4] {
-        old.execute_batch(sql).unwrap();
-    }
-    old.execute_batch(
-        r#"PRAGMA user_version = 4;
-        INSERT INTO items (id, deck, kind, written_form, fields, tags, created_at)
-        VALUES (1, 'trivia', 'basic', 'Capital of France?',
-                '{"kind":"basic","prompt":"Capital of France?","answers":["Paris"]}', '[]', 1764547200);
-        INSERT INTO cards (id, item_id, direction, created_at, due, stability, difficulty,
-                           reps, lapses, state, last_review)
-        VALUES (1, 1, 'basic', 1764547200, 1767225600, 2.0, 8.0, 9, 3, 2, 1767139200);
-        INSERT INTO reviews (id, card_id, reviewed_at, pass, state_before, state_after,
-                             elapsed_days, scheduled_days_before, scheduled_days_after)
-        VALUES (1, 1, 1765152000, 0, 2, 3, 7, 7, 0),
-               (2, 1, 1765756800, 0, 2, 3, 7, 7, 0),
-               (3, 1, 1766361600, 0, 2, 3, 7, 7, 0);"#,
-    )
-    .unwrap();
-    drop(old);
+    // Its Card lapsed 3 times in December.
+    before_responses(
+        &db,
+        "INSERT INTO cards (id, item_id, direction, created_at, due, stability, difficulty,
+                            reps, lapses, state, last_review)
+         VALUES (1, 1, 'basic', 1764547200, 1767225600, 2.0, 8.0, 9, 3, 2, 1767139200);
+         INSERT INTO reviews (id, card_id, reviewed_at, pass, state_before, state_after,
+                              elapsed_days, scheduled_days_before, scheduled_days_after)
+         VALUES (1, 1, 1765152000, 0, 2, 3, 7, 7, 0),
+                (2, 1, 1765756800, 0, 2, 3, 7, 7, 0),
+                (3, 1, 1766361600, 0, 2, 3, 7, 7, 0);",
+    );
     let h = Harness::with_store(Store::open(&db.0).unwrap());
 
     let s = h.get_stats(None, None, None).await.unwrap();
