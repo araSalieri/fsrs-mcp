@@ -89,6 +89,10 @@ _Avoid_: Limit, quota, new-card cap
 One graded attempt at a Card, pass or fail. A Card's latest Review can be undone, which puts the Card back as it was and removes the Review as if it never happened.
 _Avoid_: Answer, attempt, rep
 
+**Response**:
+What the learner typed for a Review, as given, before Grading. Kept for passed and failed Reviews. A Review can have none, such as when the learner didn't know.
+_Avoid_: Answer, given answer, attempt
+
 **Grading**:
 Deciding whether a Review passes. The agent grades every Review; answers asking for a Reading must match it in kana exactly. A Concept answer passes only if it covers every Key Point and says nothing wrong.
 _Avoid_: Scoring, checking

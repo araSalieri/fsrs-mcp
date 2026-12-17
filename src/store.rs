@@ -19,9 +19,14 @@ const STATE_REVIEW: i64 = State::Review as i64;
 const STRUGGLING_LAPSES: i64 = 3;
 /// `get_stats` lists at most this many Struggling Cards.
 const STRUGGLING_MAX: i64 = 10;
+/// `get_stats` lists at most this many failed Responses per Struggling Card.
+const STRUGGLING_RESPONSES: i64 = 3;
 /// Matches an Item `i` in Deck `:deck` and with Tag `:tag`, each filter off when null.
 const IN_DECK_WITH_TAG: &str = "(:deck IS NULL OR i.deck = :deck)
     AND (:tag IS NULL OR EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = :tag))";
+/// A Card `c`'s failed Reviews `r` that have a Response, newest first.
+const FAILED_RESPONSES: &str = "FROM reviews r
+    WHERE r.card_id = c.id AND NOT r.pass AND r.response IS NOT NULL ORDER BY r.id DESC";
 /// Matches a New Item `i`, with `:new` bound to `STATE_NEW`.
 const IS_NEW_ITEM: &str =
     "NOT EXISTS (SELECT 1 FROM cards n WHERE n.item_id = i.id AND n.state != :new)";
@@ -85,6 +90,9 @@ pub const MIGRATIONS: &[&str] = &["
     ALTER TABLE reviews ADD COLUMN last_review_before INTEGER;
 ", "
     UPDATE cards SET direction = 'recall' WHERE direction = 'production';
+", "
+    -- What the learner typed for the Review, trimmed. Null when nothing was typed, and for Reviews recorded before this step.
+    ALTER TABLE reviews ADD COLUMN response TEXT;
 "];
 
 /// Why `Store::undo_review` refused a Review.
@@ -252,7 +260,7 @@ impl Store {
         .collect()
     }
 
-    /// Cards to quiz now, optionally only in `deck` and with `tag`, never of a Suspended Item: reviewed Cards due at or before `now`, oldest due first, then New Cards in the order their Items were added. Leaves out Cards with a Sibling Card reviewed since `day_start`. A New Item is offered through its meaning, basic or concept Card only, and only while its Deck has introduced fewer Items since `day_start` than its cap, its own or `new_per_day`.
+    /// Cards to quiz now, optionally only in `deck` and with `tag`, never of a Suspended Item: reviewed Cards due at or before `now`, oldest due first, then New Cards in the order their Items were added. Leaves out Cards with a Sibling Card reviewed since `day_start`. A New Item is offered through its meaning, basic or concept Card only, and only while its Deck has introduced fewer Items since `day_start` than its cap, its own or `new_per_day`. Each Card carries its newest failed Response.
     pub fn due_cards(
         &self,
         deck: Option<&str>,
@@ -284,7 +292,8 @@ impl Store {
                                               ORDER BY created_at, item_id) AS n
                  FROM candidates
                  WHERE NOT new_item OR direction IN (:meaning, :basic, :concept))
-             SELECT c.id, c.direction, c.item_id, c.deck, c.fields, c.tags, c.state, c.scheduled_days
+             SELECT c.id, c.direction, c.item_id, c.deck, c.fields, c.tags, c.state, c.scheduled_days,
+                    (SELECT r.response {FAILED_RESPONSES} LIMIT 1)
              FROM ranked c LEFT JOIN introduced t ON t.deck = c.deck
              WHERE NOT c.new_item
                 OR c.n <= COALESCE((SELECT new_per_day FROM deck_settings s WHERE s.deck = c.deck),
@@ -314,17 +323,19 @@ impl Store {
                 answers: item.fields.answers(direction),
                 item,
                 stage: Stage::of(state(r.get(6)?), r.get(7)?),
+                latest_failed_response: r.get(8)?,
             })
         })?
         .collect()
     }
 
-    /// Schedules Card `id` with `rating` and records the Review with the Card's state before it, all or nothing. Returns the rescheduled Card, or None if there is no such Card.
+    /// Schedules Card `id` with `rating` and records the Review with the Card's state before it and the learner's `response`, all or nothing. Returns the rescheduled Card, or None if there is no such Card.
     pub fn review(
         &self,
         id: i64,
         fsrs: &FSRS,
         rating: Rating,
+        response: Option<&str>,
         now: DateTime<Utc>,
     ) -> rusqlite::Result<Option<Reviewed>> {
         let mut conn = self.conn.lock().unwrap();
@@ -354,8 +365,8 @@ impl Store {
             "INSERT INTO reviews (card_id, reviewed_at, pass, state_before, state_after,
                 elapsed_days, scheduled_days_before, scheduled_days_after, due_before,
                 stability_before, difficulty_before, elapsed_days_before, reps_before,
-                lapses_before, last_review_before)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                lapses_before, last_review_before, response)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 id,
                 now.timestamp(),
@@ -371,7 +382,8 @@ impl Store {
                 card.elapsed_days,
                 card.reps,
                 card.lapses,
-                card.last_review.timestamp()
+                card.last_review.timestamp(),
+                response
             ],
         )?;
         let review_id = tx.last_insert_rowid();
@@ -503,7 +515,9 @@ impl Store {
     ) -> rusqlite::Result<Vec<StrugglingCard>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(&format!(
-            "SELECT c.id, c.direction, c.lapses, i.id, i.deck, i.fields, i.tags
+            "SELECT c.id, c.direction, c.lapses, i.id, i.deck, i.fields, i.tags,
+                    (SELECT json_group_array(response ORDER BY id DESC) FROM (
+                        SELECT r.id, r.response {FAILED_RESPONSES} LIMIT :max_responses))
              FROM cards c JOIN items i ON i.id = c.item_id
              WHERE c.lapses >= :min_lapses AND NOT i.suspended AND {IN_DECK_WITH_TAG}
              ORDER BY c.lapses DESC, c.id LIMIT :max"
@@ -513,6 +527,7 @@ impl Store {
             ":tag": tag,
             ":min_lapses": STRUGGLING_LAPSES,
             ":max": STRUGGLING_MAX,
+            ":max_responses": STRUGGLING_RESPONSES,
         };
         stmt.query_map(args, |r| {
             Ok(StrugglingCard {
@@ -520,6 +535,7 @@ impl Store {
                 direction: Direction::parse(&r.get::<_, String>(1)?),
                 lapses: r.get(2)?,
                 item: item(r, 3)?,
+                failed_responses: serde_json::from_str(&r.get::<_, String>(7)?).unwrap(),
             })
         })?
         .collect()

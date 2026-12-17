@@ -7,7 +7,7 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use chrono_tz::Tz;
 use fsrs_mcp::{
     config::Config,
-    store::Store,
+    store::{MIGRATIONS, Store},
     tools::{
         AddItemsParams, AddedItem, DeckCap, DeckSummary, DeleteItemParams, Direction, DueCard,
         FindItemsParams, GetDueParams, GetStatsParams, ItemCards, ItemFields, NewItem,
@@ -98,10 +98,31 @@ impl Harness {
             .map(|Json(r)| r.cards)
     }
     pub async fn review(&self, card_id: i64, pass: bool) -> Result<ReviewResult, String> {
-        self.tools
-            .review(Parameters(ReviewParams { card_id, pass }))
-            .await
-            .map(|Json(r)| r)
+        self.review_with(ReviewParams {
+            card_id,
+            pass,
+            response: None,
+        })
+        .await
+    }
+
+    /// Reviews with what the learner typed as the Response.
+    pub async fn review_responding(
+        &self,
+        card_id: i64,
+        pass: bool,
+        response: &str,
+    ) -> Result<ReviewResult, String> {
+        self.review_with(ReviewParams {
+            card_id,
+            pass,
+            response: Some(response.into()),
+        })
+        .await
+    }
+
+    async fn review_with(&self, p: ReviewParams) -> Result<ReviewResult, String> {
+        self.tools.review(Parameters(p)).await.map(|Json(r)| r)
     }
 
     pub async fn undo_review(&self, review_id: i64) -> Result<UndoResult, String> {
@@ -215,6 +236,39 @@ impl Drop for TempDb {
     fn drop(&mut self) {
         self.remove();
     }
+}
+
+/// Builds the database at `db` as it was before Responses, with a Basic Item (id 1) "Capital of France?", then runs `seed` to add its Cards and Reviews.
+pub fn before_responses(db: &TempDb, seed: &str) {
+    let old = rusqlite::Connection::open(&db.0).unwrap();
+    for sql in &MIGRATIONS[..4] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute_batch(
+        r#"PRAGMA user_version = 4;
+        INSERT INTO items (id, deck, kind, written_form, fields, tags, created_at)
+        VALUES (1, 'trivia', 'basic', 'Capital of France?',
+                '{"kind":"basic","prompt":"Capital of France?","answers":["Paris"]}', '[]', 1764547200);"#,
+    )
+    .unwrap();
+    old.execute_batch(seed).unwrap();
+}
+
+/// A Harness with 食べる added, and the added Item. Its first Card is the meaning Card.
+pub async fn eat() -> (Harness, AddedItem) {
+    let h = Harness::new();
+    let mut added = h
+        .add_items("japanese", vec![word("食べる", "たべる", &["to eat"])])
+        .await
+        .unwrap();
+    (h, added.remove(0))
+}
+
+/// Card `id`'s latest failed Response as `get_due` shows it, or panics if the Card isn't due.
+pub async fn latest_failed(h: &Harness, id: i64) -> Option<String> {
+    let due = h.get_due(None, Some(100)).await.unwrap();
+    let card = due.into_iter().find(|c| c.id == id).expect("card is due");
+    card.latest_failed_response
 }
 
 /// A Word Item with no Tags. An empty `reading` leaves it out.

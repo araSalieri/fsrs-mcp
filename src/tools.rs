@@ -54,12 +54,17 @@ listening is for a Phrase: play its Reading with text-to-speech, do not show its
 basic shows the prompt and asks for an answer; \
 concept shows the question and asks for an answer in the learner's own words. \
 The answers are for grading only. \
+A Card failed before may carry `latest_failed_response`, what the learner typed the last time they failed it. Bring it up only after grading the new Review, e.g. to point out a repeated mistake, never before the learner answers. \
 Filter by Deck or Tag for a focused session. `limit` defaults to 10, at most 100. ",
     quiz_rules!()
 );
 
+/// The longest Response `review` keeps, in characters after trimming.
+const RESPONSE_MAX: usize = 2000;
+
 const REVIEW: &str = concat!(
     "Record the learner's answer to a Card as pass or fail, and schedule its next review. \
+Pass what the learner typed as `response` every time they typed something, whether it passes or fails; leave it out only when they typed nothing. At most 2000 characters. \
 Returns the `review_id` (for `undo_review`), when the Card is next due, the interval until then, its Item, the accepted answers to show the learner now, \
 and the Card's SRS Stage after this Review, e.g. to tell the learner it is now adept. ",
     quiz_rules!()
@@ -67,12 +72,12 @@ and the Card's SRS Stage after this Review, e.g. to tell the learner it is now a
 
 const GET_STATS: &str = "Show how the learner is doing: Reviews and Retention over the last `days` local days (default 30), \
 Cards in each SRS Stage, Cards due on each of the next 7 local days, per Deck, per kind, per direction and in total, \
-and the Struggling Cards (3 or more Lapses) in `struggling`, with their Items. \
+and the Struggling Cards (3 or more Lapses) in `struggling`, with their Items and up to 3 of their latest failed Responses (what the learner typed). \
 Call it when the learner asks about their progress, e.g. \"how am I doing?\". \
 Retention is the share of passed Reviews of Cards past learning. Compare it with the desired retention setting FSRS schedules for: \
 well below it means the Cards are too hard or the target too high, and a few Reviews say little. \
 A kind or direction well below the rest, such as listening or recall, is a weak spot to point out. \
-Offer to drill the Struggling Cards, or to rewrite their Items with `update_item` (e.g. a clearer Meaning). \
+Offer to drill the Struggling Cards, naming the mistake their failed Responses show the learner repeating, or to rewrite their Items with `update_item` (e.g. a clearer Meaning when the Responses mix it up with another word). \
 Filter by Deck or Tag to narrow every count. \
 SRS Stages, the forecast and Struggling Cards leave out Suspended Items, while Reviews and Retention still count their past Reviews.";
 
@@ -408,6 +413,9 @@ pub struct DueCard {
     /// For grading only. Never show these before the learner answers.
     pub answers: Vec<String>,
     pub stage: Stage,
+    /// What the learner typed in this Card's newest failed Review that has a Response. Bring it up only after grading the new Review, never before the learner answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_failed_response: Option<String>,
 }
 
 /// How far along a Card is, read from its current interval. A label only: FSRS decides when the Card comes back.
@@ -453,6 +461,8 @@ pub struct ReviewParams {
     pub card_id: i64,
     /// True if the learner's answer is correct under the quiz rules.
     pub pass: bool,
+    /// What the learner typed, as given, at most 2000 characters after trimming. Pass it whenever they typed an answer, pass or fail; leave it out when they typed nothing.
+    pub response: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -622,6 +632,8 @@ pub struct StrugglingCard {
     pub item: Item,
     /// Lapses over all time.
     pub lapses: i64,
+    /// What the learner typed in up to 3 of this Card's latest failed Reviews that have a Response, newest first.
+    pub failed_responses: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -798,6 +810,19 @@ impl Tools {
             ..Default::default()
         });
         let rating = if p.pass { Rating::Good } else { Rating::Again };
+        let response = p
+            .response
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty());
+        if let Some(n) = response
+            .map(|r| r.chars().count())
+            .filter(|&n| n > RESPONSE_MAX)
+        {
+            return Err(format!(
+                "response is {n} characters, at most {RESPONSE_MAX} allowed"
+            ));
+        }
         let now = (self.clock)();
         let Reviewed {
             card,
@@ -806,7 +831,7 @@ impl Tools {
             review_id,
         } = self
             .store
-            .review(p.card_id, &fsrs, rating, now)
+            .review(p.card_id, &fsrs, rating, response, now)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("unknown card id {}", p.card_id))?;
         Ok(Json(ReviewResult {
