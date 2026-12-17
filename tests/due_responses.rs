@@ -83,7 +83,7 @@ async fn a_sibling_cards_failed_response_never_shows_on_another_card() {
 }
 
 #[tokio::test]
-async fn an_undone_failed_review_s_response_no_longer_shows() {
+async fn undoing_a_failed_review_brings_back_the_earlier_failed_response() {
     let (h, item) = eat().await;
     let id = item.cards[0].id;
     let r = h.review_responding(id, false, "to drink").await.unwrap();

@@ -98,7 +98,7 @@ impl Harness {
             .map(|Json(r)| r.cards)
     }
     pub async fn review(&self, card_id: i64, pass: bool) -> Result<ReviewResult, String> {
-        self.review_params(ReviewParams {
+        self.review_with(ReviewParams {
             card_id,
             pass,
             response: None,
@@ -113,7 +113,7 @@ impl Harness {
         pass: bool,
         response: &str,
     ) -> Result<ReviewResult, String> {
-        self.review_params(ReviewParams {
+        self.review_with(ReviewParams {
             card_id,
             pass,
             response: Some(response.into()),
@@ -121,7 +121,7 @@ impl Harness {
         .await
     }
 
-    async fn review_params(&self, p: ReviewParams) -> Result<ReviewResult, String> {
+    async fn review_with(&self, p: ReviewParams) -> Result<ReviewResult, String> {
         self.tools.review(Parameters(p)).await.map(|Json(r)| r)
     }
 
