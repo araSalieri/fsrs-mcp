@@ -98,10 +98,31 @@ impl Harness {
             .map(|Json(r)| r.cards)
     }
     pub async fn review(&self, card_id: i64, pass: bool) -> Result<ReviewResult, String> {
-        self.tools
-            .review(Parameters(ReviewParams { card_id, pass }))
-            .await
-            .map(|Json(r)| r)
+        self.review_params(ReviewParams {
+            card_id,
+            pass,
+            response: None,
+        })
+        .await
+    }
+
+    /// Reviews with what the learner typed as the Response.
+    pub async fn review_responding(
+        &self,
+        card_id: i64,
+        pass: bool,
+        response: &str,
+    ) -> Result<ReviewResult, String> {
+        self.review_params(ReviewParams {
+            card_id,
+            pass,
+            response: Some(response.into()),
+        })
+        .await
+    }
+
+    async fn review_params(&self, p: ReviewParams) -> Result<ReviewResult, String> {
+        self.tools.review(Parameters(p)).await.map(|Json(r)| r)
     }
 
     pub async fn undo_review(&self, review_id: i64) -> Result<UndoResult, String> {

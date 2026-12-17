@@ -85,6 +85,9 @@ pub const MIGRATIONS: &[&str] = &["
     ALTER TABLE reviews ADD COLUMN last_review_before INTEGER;
 ", "
     UPDATE cards SET direction = 'recall' WHERE direction = 'production';
+", "
+    -- What the learner typed for the Review, trimmed. Null when nothing was typed, and for Reviews recorded before this step.
+    ALTER TABLE reviews ADD COLUMN response TEXT;
 "];
 
 /// Why `Store::undo_review` refused a Review.
@@ -319,12 +322,13 @@ impl Store {
         .collect()
     }
 
-    /// Schedules Card `id` with `rating` and records the Review with the Card's state before it, all or nothing. Returns the rescheduled Card, or None if there is no such Card.
+    /// Schedules Card `id` with `rating` and records the Review with the Card's state before it and the learner's `response`, all or nothing. Returns the rescheduled Card, or None if there is no such Card.
     pub fn review(
         &self,
         id: i64,
         fsrs: &FSRS,
         rating: Rating,
+        response: Option<&str>,
         now: DateTime<Utc>,
     ) -> rusqlite::Result<Option<Reviewed>> {
         let mut conn = self.conn.lock().unwrap();
@@ -354,8 +358,8 @@ impl Store {
             "INSERT INTO reviews (card_id, reviewed_at, pass, state_before, state_after,
                 elapsed_days, scheduled_days_before, scheduled_days_after, due_before,
                 stability_before, difficulty_before, elapsed_days_before, reps_before,
-                lapses_before, last_review_before)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                lapses_before, last_review_before, response)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 id,
                 now.timestamp(),
@@ -371,7 +375,8 @@ impl Store {
                 card.elapsed_days,
                 card.reps,
                 card.lapses,
-                card.last_review.timestamp()
+                card.last_review.timestamp(),
+                response
             ],
         )?;
         let review_id = tx.last_insert_rowid();
